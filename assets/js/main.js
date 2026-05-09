@@ -446,6 +446,7 @@
       inventoryKardexPanel,
       inventoryInitialPanel,
       inventoryAdjustmentsPanel,
+      inventoryProductionPanel,
       inventorySummarySearchInput,
       inventorySummaryTypeFilterInput,
       inventorySummaryMovementFilterInput,
@@ -484,6 +485,25 @@
       inventoryAdjustmentUnitCostInput,
       inventoryAdjustmentNoteInput,
       inventoryAdjustmentStatus,
+      productionForm,
+      productionTargetProductInput,
+      productionDateInput,
+      productionQuantityInput,
+      productionWasteInput,
+      productionNoteInput,
+      productionIngredients,
+      addProductionIngredientButton,
+      cancelProductionEditButton,
+      productionStatus,
+      productionFilterSearchInput,
+      productionFilterProductInput,
+      productionFilterDateModeInput,
+      productionFilterDateStartField,
+      productionFilterDateStartInput,
+      productionFilterDateEndField,
+      productionFilterDateEndInput,
+      clearProductionFiltersButton,
+      productionRecords,
       flavorForm,
       flavorNameInput,
       flavorSubmitButton,
@@ -600,6 +620,7 @@
     const cancelInventoryInitialEditButton = document.getElementById('cancel-inventory-initial-edit');
     let editingProductId = null;
     let editingInventoryInitialMovementId = null;
+    let editingProductionId = null;
     let editingPurchasePaymentEntryId = null;
     let getEditingFlavorId = () => null;
     let getEditingToppingId = () => null;
@@ -764,7 +785,7 @@
       pagos: ['new', 'registro', 'pending', 'catalog'],
       efectivo: ['cash', 'bank', 'transfers', 'settings', 'external'],
       sabores: ['flavors', 'toppings', 'sauces'],
-      inventario: ['summary', 'kardex', 'initial', 'adjustments']
+      inventario: ['summary', 'kardex', 'initial', 'adjustments', 'production']
     };
 
     function getDefaultSubroute(moduleName) {
@@ -1942,6 +1963,16 @@
       });
     }
 
+    function getRecipeIngredientProducts() {
+      return state.productos.filter(producto => {
+        const tipo = normalizeProductType(producto.tipo || producto.type);
+        const mode = getProductInventoryMode(producto);
+        const isRawMaterial = tipo === 'materia prima' || (tipo === '' && producto.medida);
+        const isInternalPreparation = tipo !== 'materia prima' && ['directo', 'preparacion-interna'].includes(mode);
+        return isRawMaterial || isInternalPreparation;
+      });
+    }
+
     function getPurchasableProducts() {
       return state.productos.filter(producto => {
         const mode = getProductInventoryMode(producto);
@@ -1984,6 +2015,7 @@
       const mode = getProductInventoryMode(producto);
       if (mode === 'materia-prima') return 'Materia prima';
       if (mode === 'directo') return 'Directo';
+      if (mode === 'preparacion-interna') return 'Preparacion interna';
       if (mode === 'receta') return 'Receta';
       if (mode === 'helado-sabores') return 'Helado por sabores';
       if (mode === 'mixto') return 'Mixto';
@@ -2563,7 +2595,7 @@
 
     function shouldShowSaleFlavorSection(producto) {
       const mode = getProductInventoryMode(producto);
-      return mode !== 'directo' && mode !== 'materia-prima';
+      return mode !== 'directo' && mode !== 'preparacion-interna' && mode !== 'materia-prima';
     }
 
     function findProductById(productId) {
@@ -3093,12 +3125,12 @@
         : 0), 0);
     }
 
-    function buildMateriaPrimaOptions(selectedId = '') {
-      const materias = getMateriaPrimaProducts();
-      if (!materias.length) {
-        return '<option value="">No hay materias primas</option>';
+    function buildRecipeIngredientOptions(selectedId = '') {
+      const ingredients = getRecipeIngredientProducts();
+      if (!ingredients.length) {
+        return '<option value="">No hay insumos disponibles</option>';
       }
-      return materias.map(producto => `
+      return ingredients.map(producto => `
         <option value="${escapeHtml(producto.id)}" data-name="${escapeHtml(producto.nombre)}" data-medida="${escapeHtml(producto.medida || '')}" ${String(producto.id) === String(selectedId) ? 'selected' : ''}>${escapeHtml(producto.nombre)} (${escapeHtml(producto.medida || 'unidad')})</option>
       `).join('');
     }
@@ -3164,13 +3196,13 @@
     }
 
     function addRecipeIngredientRow() {
-      const materias = getMateriaPrimaProducts();
+      const recipeIngredients = getRecipeIngredientProducts();
       const row = document.createElement('div');
       row.className = 'recipe-row';
-      if (!materias.length) {
+      if (!recipeIngredients.length) {
         row.innerHTML = `
           <div class="field" style="grid-column: 1 / -1;">
-            <p style="color: var(--danger); font-weight: 700;">No hay materias primas registradas. Registra al menos una materia prima primero.</p>
+            <p style="color: var(--danger); font-weight: 700;">No hay insumos disponibles. Registra materia prima o preparaciones internas de control directo.</p>
           </div>
         `;
         recipeRows.appendChild(row);
@@ -3179,7 +3211,7 @@
       row.innerHTML = `
           <div class="field">
           <select class="ingredient-source" required>
-            ${buildMateriaPrimaOptions()}
+            ${buildRecipeIngredientOptions()}
           </select>
         </div>
         <div class="field ingredient-flavor-field">
@@ -3209,7 +3241,7 @@
         const currentValue = select.value;
         const row = select.closest('.recipe-row');
         const currentFlavorValue = row?.querySelector('.ingredient-flavor')?.value || '';
-        select.innerHTML = buildMateriaPrimaOptions(currentValue);
+        select.innerHTML = buildRecipeIngredientOptions(currentValue);
         select.value = currentValue;
         if (!select.value && currentValue) {
           select.value = currentValue;
@@ -3555,6 +3587,7 @@
         inventoryKardexPanel.classList.toggle('active', normalizedSubroute === 'kardex');
         inventoryInitialPanel.classList.toggle('active', normalizedSubroute === 'initial');
         inventoryAdjustmentsPanel.classList.toggle('active', normalizedSubroute === 'adjustments');
+        inventoryProductionPanel.classList.toggle('active', normalizedSubroute === 'production');
         renderInventario();
       }
     }
@@ -5251,7 +5284,7 @@
       }
 
       const mode = getProductInventoryMode(producto);
-      if (mode === 'directo') {
+      if (mode === 'directo' || mode === 'preparacion-interna') {
         const directCost = findSaleInventoryMovementCost(producto.id, venta, 'Venta', itemQuantity);
         if (directCost !== null) {
           entries.push({ cost: directCost, state: 'final' });
@@ -7435,6 +7468,354 @@
       inventoryAdjustmentStatus.classList.toggle('error', error);
     }
 
+    function setProductionStatus(message, { error = false } = {}) {
+      if (!productionStatus) return;
+      productionStatus.textContent = message;
+      productionStatus.classList.toggle('error', error);
+    }
+
+    function buildProductionTargetOptions(selectedId = '') {
+      const eligibleTargets = state.productos
+        .filter(producto => {
+          const productType = String(producto?.tipo || producto?.type || '').trim().toLowerCase();
+          return productType !== 'materia prima' && ['directo', 'preparacion-interna'].includes(getProductInventoryMode(producto));
+        })
+        .slice()
+        .sort((left, right) => String(left.nombre || '').localeCompare(String(right.nombre || ''), 'es', { sensitivity: 'base' }));
+
+      if (!eligibleTargets.length) {
+        return '<option value="">No hay productos registrados</option>';
+      }
+
+      return [
+        '<option value="">Seleccionar producto final</option>',
+        ...eligibleTargets
+          .map(producto => `<option value="${escapeHtml(producto.id)}" ${String(producto.id) === String(selectedId) ? 'selected' : ''}>${escapeHtml(producto.nombre)} - ${escapeHtml(renderInventoryModeLabel(producto))}</option>`)
+      ].join('');
+    }
+
+    function buildProductionIngredientOptions(selectedId = '', targetProductId = '') {
+      if (!state.productos.length) {
+        return '<option value="">No hay productos disponibles</option>';
+      }
+
+      return [
+        '<option value="">Seleccionar ingrediente</option>',
+        ...state.productos
+          .filter(producto => String(producto.id || '') !== String(targetProductId || ''))
+          .slice()
+          .sort((left, right) => String(left.nombre || '').localeCompare(String(right.nombre || ''), 'es', { sensitivity: 'base' }))
+          .map(producto => `<option value="${escapeHtml(producto.id)}" ${String(producto.id) === String(selectedId) ? 'selected' : ''}>${escapeHtml(producto.nombre)} - stock ${escapeHtml(formatInventoryQuantity(producto.stock || 0))}</option>`)
+      ].join('');
+    }
+
+    function addProductionIngredientRow(ingredient = {}) {
+      if (!productionIngredients) {
+        return;
+      }
+
+      const row = document.createElement('div');
+      row.className = 'purchase-row production-ingredient-row';
+      row.innerHTML = `
+        <div class="field">
+          <select class="production-ingredient-product" required>
+            ${buildProductionIngredientOptions(ingredient.productId || '', productionTargetProductInput?.value || '')}
+          </select>
+        </div>
+        <div class="field">
+          <input type="number" class="production-ingredient-quantity" min="0.01" step="0.01" placeholder="Cantidad" value="${ingredient.quantity !== undefined ? escapeHtml(Number(ingredient.quantity)) : ''}" required />
+        </div>
+        <div class="field">
+          <button type="button" class="delete-product action-icon-btn remove-production-ingredient" title="Eliminar ingrediente" aria-label="Eliminar ingrediente">🗑</button>
+        </div>
+      `;
+
+      row.querySelector('.remove-production-ingredient')?.addEventListener('click', () => {
+        row.remove();
+      });
+
+      productionIngredients.appendChild(row);
+    }
+
+    function parseProductionFormIngredients() {
+      const rows = Array.from(productionIngredients?.querySelectorAll('.production-ingredient-row') || []);
+      if (!rows.length) {
+        return { error: 'Agrega al menos un ingrediente para la produccion.' };
+      }
+
+      const ingredients = [];
+      for (const row of rows) {
+        const productId = String(row.querySelector('.production-ingredient-product')?.value || '').trim();
+        const quantity = Number(row.querySelector('.production-ingredient-quantity')?.value || 0);
+        const product = findProductById(productId);
+
+        if (!productId || !product) {
+          return { error: 'Todos los ingredientes deben tener un producto valido.' };
+        }
+
+        if (String(productId) === String(productionTargetProductInput?.value || '')) {
+          return { error: 'El producto final no puede usarse como ingrediente de la misma produccion.' };
+        }
+
+        if (Number.isNaN(quantity) || quantity <= 0) {
+          return { error: `Cantidad invalida para ${product.nombre}.` };
+        }
+
+        ingredients.push({
+          productId,
+          quantity
+        });
+      }
+
+      return { ingredients };
+    }
+
+    function updateProductionSubmitState() {
+      const submitButton = productionForm?.querySelector('button[type="submit"]');
+      const isEditing = Boolean(editingProductionId);
+      if (submitButton && submitButton.dataset.loadingActive !== 'true') {
+        submitButton.textContent = isEditing ? 'Actualizar produccion' : 'Guardar produccion';
+      }
+      cancelProductionEditButton?.classList.toggle('field-hidden', !isEditing);
+    }
+
+    function resetProductionFormState() {
+      editingProductionId = null;
+      if (productionForm) {
+        productionForm.reset();
+      }
+      if (productionDateInput) {
+        productionDateInput.value = getTodayInputValue();
+      }
+      if (productionTargetProductInput) {
+        productionTargetProductInput.innerHTML = buildProductionTargetOptions();
+      }
+      if (productionIngredients) {
+        productionIngredients.innerHTML = '';
+        addProductionIngredientRow();
+      }
+      setProductionStatus('Registra produccion libre, con ingredientes reales, para descontar materia prima y crear stock del producto final.');
+      updateProductionSubmitState();
+    }
+
+    function startEditProduction(productionId) {
+      const production = state.productions.find(item => String(item.id) === String(productionId));
+      if (!production) {
+        setProductionStatus('Produccion no encontrada para editar.', { error: true });
+        return;
+      }
+
+      editingProductionId = String(production.id);
+      productionTargetProductInput.innerHTML = buildProductionTargetOptions(production.targetProductId || '');
+      productionTargetProductInput.value = String(production.targetProductId || '');
+      productionDateInput.value = getDateInputValue(production.fecha || production.createdAt, getTodayInputValue());
+      productionQuantityInput.value = Number(production.producedQuantity || 0);
+      productionWasteInput.value = Number(production.wasteQuantity || 0);
+      productionNoteInput.value = String(production.note || '');
+      productionIngredients.innerHTML = '';
+      (Array.isArray(production.ingredients) && production.ingredients.length ? production.ingredients : [{}]).forEach(ingredient => {
+        addProductionIngredientRow(ingredient);
+      });
+      updateProductionSubmitState();
+      setProductionStatus(`Editando produccion ${production.documento || ''}. Puedes actualizar o eliminar cuando quieras.`.trim());
+      productionForm?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+
+    async function deleteProductionRecord(productionId) {
+      const production = state.productions.find(item => String(item.id) === String(productionId));
+      if (!production) {
+        setProductionStatus('Produccion no encontrada para eliminar.', { error: true });
+        return;
+      }
+
+      const confirmed = window.confirm(`Vas a eliminar la produccion ${production.documento || ''}. Esta accion revierte inventario. Deseas continuar?`.trim());
+      if (!confirmed) {
+        return;
+      }
+
+      try {
+        const response = await fetch(buildApiUrl(`/produccion/${encodeURIComponent(productionId)}`), {
+          method: 'DELETE'
+        });
+        if (!response.ok) {
+          throw new Error(await buildApiError(response, 'No se pudo eliminar la produccion.'));
+        }
+        await fetchProductos();
+        if (String(editingProductionId) === String(productionId)) {
+          resetProductionFormState();
+        }
+        setProductionStatus('Produccion eliminada correctamente.');
+        showSuccess('Produccion eliminada correctamente.');
+      } catch (error) {
+        console.error(error);
+        setProductionStatus(error.message, { error: true });
+        showError(error.message);
+      }
+    }
+
+    function renderProductionRecords() {
+      if (!productionRecords) {
+        return;
+      }
+
+      const useDateRange = productionFilterDateModeInput?.value === 'range';
+      const searchTerm = String(productionFilterSearchInput?.value || '').trim().toLowerCase();
+      const productFilter = String(productionFilterProductInput?.value || 'all');
+      const startDate = useDateRange && productionFilterDateStartInput?.value ? new Date(productionFilterDateStartInput.value) : null;
+      const endDate = useDateRange && productionFilterDateEndInput?.value ? new Date(productionFilterDateEndInput.value) : null;
+
+      if (startDate && !Number.isNaN(startDate.getTime())) {
+        startDate.setHours(0, 0, 0, 0);
+      }
+      if (endDate && !Number.isNaN(endDate.getTime())) {
+        endDate.setHours(23, 59, 59, 999);
+      }
+
+      const rows = state.productions
+        .slice()
+        .filter(production => {
+          const matchesSearch = !searchTerm
+            ? true
+            : [
+              production.documento,
+              production.targetProductName,
+              production.note
+            ].filter(Boolean).join(' ').toLowerCase().includes(searchTerm);
+
+          const matchesProduct = productFilter === 'all'
+            ? true
+            : String(production.targetProductId || '') === productFilter;
+
+          if (!matchesSearch || !matchesProduct) {
+            return false;
+          }
+
+          if (!useDateRange) {
+            return true;
+          }
+
+          const productionDate = new Date(production.fecha || production.createdAt || 0);
+          if (Number.isNaN(productionDate.getTime())) {
+            return false;
+          }
+          const matchesStart = startDate ? productionDate >= startDate : true;
+          const matchesEnd = endDate ? productionDate <= endDate : true;
+          return matchesStart && matchesEnd;
+        })
+        .sort((left, right) => new Date(right.fecha || right.createdAt || 0) - new Date(left.fecha || left.createdAt || 0));
+
+      if (!rows.length) {
+        productionRecords.innerHTML = '<p class="history-empty">Aun no hay producciones registradas.</p>';
+        return;
+      }
+
+      productionRecords.innerHTML = `
+        <h4>Historial de produccion</h4>
+        <table class="history-table">
+          <thead>
+            <tr>
+              <th>Documento</th>
+              <th>Fecha</th>
+              <th>Producto final</th>
+              <th>Cantidad</th>
+              <th>Costo total</th>
+              <th>Costo unitario</th>
+              <th>Ingredientes</th>
+              <th>Accion</th>
+            </tr>
+          </thead>
+          <tbody>
+            ${rows.map(production => `
+              <tr>
+                <td>${escapeHtml(String(production.documento || '-'))}</td>
+                <td>${formatDate(production.fecha || production.createdAt)}</td>
+                <td>${escapeHtml(String(production.targetProductName || '-'))}</td>
+                <td>${escapeHtml(formatInventoryQuantity(production.producedQuantity || 0))}</td>
+                <td>${escapeHtml(formatCurrency(production.totalCost || 0))}</td>
+                <td>${escapeHtml(formatCurrency(production.unitCost || 0))}</td>
+                <td title="${escapeHtml((Array.isArray(production.ingredients) ? production.ingredients : []).map(ingredient => `${ingredient.productName || '-'}: ${formatInventoryQuantity(ingredient.quantity || 0)}`).join(' | '))}">
+                  ${escapeHtml((Array.isArray(production.ingredients) ? production.ingredients : []).slice(0, 2).map(ingredient => `${ingredient.productName || '-'} (${formatInventoryQuantity(ingredient.quantity || 0)})`).join(', ') || '0')}
+                  ${Array.isArray(production.ingredients) && production.ingredients.length > 2 ? ` +${production.ingredients.length - 2}` : ''}
+                </td>
+                <td>
+                  <div class="purchase-row-actions production-record-actions">
+                    <button type="button" class="secondary-btn action-icon-btn" data-production-edit="${escapeHtml(String(production.id || ''))}" title="Editar produccion" aria-label="Editar produccion">✏</button>
+                    <button type="button" class="delete-product action-icon-btn" data-production-delete="${escapeHtml(String(production.id || ''))}" title="Eliminar produccion" aria-label="Eliminar produccion">🗑</button>
+                  </div>
+                </td>
+              </tr>
+            `).join('')}
+          </tbody>
+        </table>
+      `;
+
+      productionRecords.querySelectorAll('[data-production-edit]').forEach(button => {
+        button.addEventListener('click', () => startEditProduction(button.dataset.productionEdit));
+      });
+
+      productionRecords.querySelectorAll('[data-production-delete]').forEach(button => {
+        button.addEventListener('click', () => {
+          deleteProductionRecord(button.dataset.productionDelete);
+        });
+      });
+    }
+
+    function renderProductionForm() {
+      if (!productionTargetProductInput) {
+        return;
+      }
+
+      const currentTarget = String(productionTargetProductInput.value || '');
+      productionTargetProductInput.innerHTML = buildProductionTargetOptions(currentTarget);
+      if (currentTarget && !productionTargetProductInput.value) {
+        productionTargetProductInput.value = currentTarget;
+      }
+
+      productionIngredients?.querySelectorAll('.production-ingredient-product').forEach(select => {
+        const currentIngredient = String(select.value || '');
+        select.innerHTML = buildProductionIngredientOptions(currentIngredient, productionTargetProductInput.value || currentTarget);
+        if (currentIngredient && !select.value) {
+          select.value = currentIngredient;
+        }
+      });
+
+      if (!productionDateInput?.value) {
+        productionDateInput.value = getTodayInputValue();
+      }
+
+      if (!productionIngredients?.children.length) {
+        addProductionIngredientRow();
+      }
+
+      if (productionFilterProductInput) {
+        const currentFilter = String(productionFilterProductInput.value || 'all');
+        const productOptions = state.productos
+          .filter(producto => {
+            const productType = String(producto?.tipo || producto?.type || '').trim().toLowerCase();
+            return productType !== 'materia prima' && ['directo', 'preparacion-interna'].includes(getProductInventoryMode(producto));
+          })
+          .slice()
+          .sort((left, right) => String(left.nombre || '').localeCompare(String(right.nombre || ''), 'es', { sensitivity: 'base' }))
+          .map(producto => `<option value="${escapeHtml(producto.id)}" ${String(producto.id) === currentFilter ? 'selected' : ''}>${escapeHtml(producto.nombre)}</option>`)
+          .join('');
+        productionFilterProductInput.innerHTML = `<option value="all">Todos</option>${productOptions}`;
+        if (currentFilter && currentFilter !== 'all' && !productionFilterProductInput.value) {
+          productionFilterProductInput.value = 'all';
+        }
+      }
+
+      const useDateRange = productionFilterDateModeInput?.value === 'range';
+      productionFilterDateStartField?.classList.toggle('field-hidden', !useDateRange);
+      productionFilterDateEndField?.classList.toggle('field-hidden', !useDateRange);
+      if (!useDateRange) {
+        if (productionFilterDateStartInput) productionFilterDateStartInput.value = '';
+        if (productionFilterDateEndInput) productionFilterDateEndInput.value = '';
+      }
+
+      updateProductionSubmitState();
+      renderProductionRecords();
+    }
+
     function updateInventoryAdjustmentCostVisibility() {
       const requiresCost = inventoryAdjustmentTypeInput?.value === 'entrada';
       inventoryAdjustmentUnitCostField?.classList.toggle('field-hidden', !requiresCost);
@@ -7775,6 +8156,7 @@
       renderInventorySummary();
       renderInventoryKardex();
       renderInventoryMovementForms();
+      renderProductionForm();
     }
 
     const {
@@ -8454,6 +8836,18 @@
       }
     }
 
+    async function fetchProductions() {
+      try {
+        const response = await fetch(buildApiUrl('/produccion'), { cache: 'no-cache' });
+        if (!response.ok) throw new Error('No se pudo cargar el historial de produccion.');
+        const productions = await response.json();
+        state.productions = Array.isArray(productions) ? productions : [];
+      } catch (error) {
+        console.error(error);
+        state.productions = [];
+      }
+    }
+
     async function fetchProductos() {
       try {
         if (!state.auth.token || !state.auth.user) {
@@ -8471,7 +8865,7 @@
         }
         const productos = await response.json();
         state.productos = Array.isArray(productos) ? productos : [];
-        await Promise.all([fetchCompras(), fetchVentas(), fetchPaymentCategories(), fetchPayments(), fetchFundTransfers(), fetchFundSettings(), fetchExternalDebts(), fetchSabores(), fetchToppings(), fetchSauces(), fetchBucketControls(), fetchToppingControls(), fetchSauceControls(), fetchInventoryMovements()]);
+        await Promise.all([fetchCompras(), fetchVentas(), fetchPaymentCategories(), fetchPayments(), fetchFundTransfers(), fetchFundSettings(), fetchExternalDebts(), fetchSabores(), fetchToppings(), fetchSauces(), fetchBucketControls(), fetchToppingControls(), fetchSauceControls(), fetchInventoryMovements(), fetchProductions()]);
         populateSelects();
         renderInventario();
         if (!hasShownBackendReadyToast) {
@@ -9500,6 +9894,90 @@
         showError(error.message);
       } finally {
         setLoadingState(inventoryAdjustmentForm, false);
+      }
+    });
+    addProductionIngredientButton?.addEventListener('click', () => {
+      addProductionIngredientRow();
+    });
+    productionTargetProductInput?.addEventListener('change', renderProductionForm);
+    productionFilterSearchInput?.addEventListener('input', renderProductionRecords);
+    productionFilterProductInput?.addEventListener('change', renderProductionRecords);
+    productionFilterDateModeInput?.addEventListener('change', renderProductionForm);
+    productionFilterDateStartInput?.addEventListener('change', renderProductionRecords);
+    productionFilterDateEndInput?.addEventListener('change', renderProductionRecords);
+    clearProductionFiltersButton?.addEventListener('click', () => {
+      if (productionFilterSearchInput) productionFilterSearchInput.value = '';
+      if (productionFilterProductInput) productionFilterProductInput.value = 'all';
+      if (productionFilterDateModeInput) productionFilterDateModeInput.value = 'all';
+      if (productionFilterDateStartInput) productionFilterDateStartInput.value = '';
+      if (productionFilterDateEndInput) productionFilterDateEndInput.value = '';
+      renderProductionForm();
+    });
+    cancelProductionEditButton?.addEventListener('click', () => {
+      resetProductionFormState();
+    });
+    productionForm?.addEventListener('submit', async event => {
+      event.preventDefault();
+      const isEditingProduction = Boolean(editingProductionId);
+      setProductionStatus(isEditingProduction ? 'Actualizando produccion...' : 'Guardando produccion...');
+      if (!setLoadingState(productionForm, true, { label: isEditingProduction ? 'Actualizando...' : 'Guardando...' })) {
+        return;
+      }
+
+      try {
+        const targetProductId = String(productionTargetProductInput?.value || '').trim();
+        const producedQuantity = Number(productionQuantityInput?.value || 0);
+        const wasteQuantity = Number(productionWasteInput?.value || 0);
+        const note = String(productionNoteInput?.value || '').trim();
+        const date = productionDateInput?.value;
+
+        if (!targetProductId) {
+          throw new Error('Selecciona un producto final para la produccion.');
+        }
+
+        if (Number.isNaN(producedQuantity) || producedQuantity <= 0) {
+          throw new Error('La cantidad producida debe ser mayor a cero.');
+        }
+
+        if (Number.isNaN(wasteQuantity) || wasteQuantity < 0) {
+          throw new Error('La merma no es valida.');
+        }
+
+        const parsedIngredients = parseProductionFormIngredients();
+        if (parsedIngredients.error) {
+          throw new Error(parsedIngredients.error);
+        }
+
+        const endpoint = isEditingProduction
+          ? `/produccion/${encodeURIComponent(editingProductionId)}`
+          : '/produccion';
+        const response = await fetch(buildApiUrl(endpoint), {
+          method: isEditingProduction ? 'PATCH' : 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            targetProductId,
+            date,
+            producedQuantity,
+            wasteQuantity,
+            note,
+            ingredients: parsedIngredients.ingredients
+          })
+        });
+
+        if (!response.ok) {
+          throw new Error(await buildApiError(response, isEditingProduction ? 'No se pudo actualizar la produccion.' : 'No se pudo guardar la produccion.'));
+        }
+
+        await fetchProductos();
+        resetProductionFormState();
+        setProductionStatus(isEditingProduction ? 'Produccion actualizada correctamente.' : 'Produccion registrada correctamente.');
+        showSuccess(isEditingProduction ? 'Produccion actualizada correctamente.' : 'Produccion registrada correctamente.');
+      } catch (error) {
+        console.error(error);
+        setProductionStatus(error.message, { error: true });
+        showError(error.message);
+      } finally {
+        setLoadingState(productionForm, false);
       }
     });
     receivablesFilterDocumentInput.addEventListener('input', renderSaleReceivables);

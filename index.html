@@ -355,6 +355,7 @@
                             <label for="control-mode">Modo de control</label>
                             <select id="control-mode" name="control-mode" required>
                               <option value="directo">Directo</option>
+                              <option value="preparacion-interna">Preparación interna</option>
                               <option value="receta">Receta</option>
                               <option value="helado-sabores">Helado por sabores</option>
                               <option value="mixto">Mixto</option>
@@ -1669,6 +1670,7 @@
                 <button type="button" class="inventory-tab purchase-tab" data-inventory-tab="kardex">Kardex</button>
                 <button type="button" class="inventory-tab purchase-tab" data-inventory-tab="initial">Inventario inicial</button>
                 <button type="button" class="inventory-tab purchase-tab" data-inventory-tab="adjustments">Ajustes</button>
+                <button type="button" class="inventory-tab purchase-tab" data-inventory-tab="production">Produccion</button>
               </div>
 
               <div id="inventory-summary-panel" class="purchase-subpanel active">
@@ -1820,6 +1822,77 @@
                   </div>
                 </form>
                 <p class="status" id="inventory-adjustment-status">Usa los ajustes para corregir diferencias por entrada o salida de stock.</p>
+              </div>
+
+              <div id="inventory-production-panel" class="purchase-subpanel">
+                <h3>Produccion interna</h3>
+                <form id="production-form" autocomplete="off">
+                  <div class="form-grid">
+                    <div class="field">
+                      <label for="production-target-product">Producto final</label>
+                      <select id="production-target-product" required></select>
+                    </div>
+                    <div class="field">
+                      <label for="production-date">Fecha</label>
+                      <input type="date" id="production-date" required />
+                    </div>
+                    <div class="field">
+                      <label for="production-quantity">Cantidad producida</label>
+                      <input type="number" id="production-quantity" min="0.01" step="0.01" placeholder="0" required />
+                    </div>
+                    <div class="field">
+                      <label for="production-waste">Merma</label>
+                      <input type="number" id="production-waste" min="0" step="0.01" placeholder="0" />
+                    </div>
+                    <div class="field product-field-span-2">
+                      <label for="production-note">Observacion</label>
+                      <input type="text" id="production-note" placeholder="Ej. Se ajusto azucar por maduracion de la fruta" />
+                    </div>
+                  </div>
+
+                  <div class="purchase-line-header" style="margin-top: 8px;">
+                    <h4>Materias primas usadas</h4>
+                  </div>
+                  <div id="production-ingredients" class="purchase-lines"></div>
+
+                  <div class="actions">
+                    <button type="button" id="add-production-ingredient" class="secondary-btn">Agregar ingrediente</button>
+                    <button type="submit">Guardar produccion</button>
+                    <button type="button" id="cancel-production-edit" class="secondary-btn field-hidden">Cancelar edicion</button>
+                  </div>
+                </form>
+                <p class="status" id="production-status">Registra produccion libre, con ingredientes reales, para descontar materia prima y crear stock del producto final.</p>
+                <div class="form-grid inventory-toolbar" style="margin-top: 14px;">
+                  <div class="field">
+                    <label for="production-filter-search">Buscar</label>
+                    <input type="search" id="production-filter-search" placeholder="Documento, producto u observacion" autocomplete="off" />
+                  </div>
+                  <div class="field">
+                    <label for="production-filter-product">Producto final</label>
+                    <select id="production-filter-product">
+                      <option value="all">Todos</option>
+                    </select>
+                  </div>
+                  <div class="field">
+                    <label for="production-filter-date-mode">Fechas</label>
+                    <select id="production-filter-date-mode">
+                      <option value="all">Todas</option>
+                      <option value="range">Rango</option>
+                    </select>
+                  </div>
+                  <div class="field field-hidden" id="production-filter-date-start-field">
+                    <label for="production-filter-date-start">Fecha desde</label>
+                    <input type="date" id="production-filter-date-start" />
+                  </div>
+                  <div class="field field-hidden" id="production-filter-date-end-field">
+                    <label for="production-filter-date-end">Fecha hasta</label>
+                    <input type="date" id="production-filter-date-end" />
+                  </div>
+                </div>
+                <div class="actions" style="margin-top: 6px;">
+                  <button type="button" id="clear-production-filters" class="secondary-btn">Limpiar filtros</button>
+                </div>
+                <div id="production-records" class="purchase-history"></div>
               </div>
             </div>
           </div>

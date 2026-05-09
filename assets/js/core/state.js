@@ -16,6 +16,7 @@ export function createInitialState({
     toppings: [],
     sauces: [],
     inventoryMovements: [],
+    productions: [],
     bucketControls: [],
     toppingControls: [],
     sauceControls: [],

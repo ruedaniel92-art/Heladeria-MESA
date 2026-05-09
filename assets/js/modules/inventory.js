@@ -46,6 +46,7 @@ export function createInventoryModule(context) {
       .replace(/[\u0300-\u036f]/g, '')
       .replace(/[\s_]+/g, '-');
     if (mode === 'directo') return 'directo';
+    if (['preparacion-interna', 'preparacion', 'preparacion-internal'].includes(looseMode)) return 'preparacion-interna';
     if (mode === 'receta') return 'receta';
     if (mode === 'helado-sabores') return 'helado-sabores';
     if (mode === 'mixto') return 'mixto';
@@ -153,7 +154,7 @@ export function createInventoryModule(context) {
         const soldProduct = findProductByIdOrName(item.id, item.nombre);
         const soldQuantity = Number(item.cantidad || 0);
 
-        if (soldProduct && String(soldProduct.id) === productKey && getProductInventoryMode(soldProduct) === 'directo') {
+        if (soldProduct && String(soldProduct.id) === productKey && ['directo', 'preparacion-interna'].includes(getProductInventoryMode(soldProduct))) {
           pushMovement({
             date: venta.fecha,
             type: 'Venta',

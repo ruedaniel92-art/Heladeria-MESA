@@ -2891,6 +2891,18 @@
       min-width: 0;
     }
 
+    .production-record-actions {
+      gap: 6px;
+    }
+
+    .production-record-actions .action-icon-btn {
+      width: 34px;
+      min-width: 34px;
+      height: 34px;
+      border-radius: 10px;
+      padding: 0;
+    }
+
     .cancel-record-btn {
       min-height: 34px;
       padding: 0 10px;

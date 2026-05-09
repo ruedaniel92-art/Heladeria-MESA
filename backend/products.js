@@ -46,8 +46,8 @@ function createProductHandlers({
         return res.status(400).json({ error: "Selecciona el modo de control del producto." });
       }
 
-      if (normalizedMode === "directo" && normalizedType !== "productos") {
-        return res.status(400).json({ error: "Los productos de control directo deben registrarse como productos." });
+      if ((normalizedMode === "directo" || normalizedMode === "preparacion-interna") && normalizedType !== "productos") {
+        return res.status(400).json({ error: "Los productos de control directo o preparacion interna deben registrarse como productos." });
       }
 
       if ((normalizedMode === "receta" || normalizedMode === "mixto") && normalizedType !== "producto terminado") {
@@ -82,15 +82,18 @@ function createProductHandlers({
         if (invalidIngredient) {
           return res.status(400).json({ error: "Cada ingrediente debe tener nombre y cantidad vÃ¡lidos." });
         }
-        const missingMateriaPrima = ingredientes.find(ing => {
-          const materia = (ing.id !== undefined && ing.id !== null)
+        const invalidIngredientSource = ingredientes.find(ing => {
+          const sourceProduct = (ing.id !== undefined && ing.id !== null)
             ? productos.find(p => String(p.id) === String(ing.id))
             : productos.find(p => p.nombre.toLowerCase() === ing.nombre.trim().toLowerCase());
-          const materiaTipo = String(materia?.tipo || materia?.type || "").trim().toLowerCase();
-          return !materia || materiaTipo !== "materia prima";
+          const sourceType = String(sourceProduct?.tipo || sourceProduct?.type || "").trim().toLowerCase();
+          const sourceMode = String(sourceProduct?.modoControl || sourceProduct?.inventoryMode || "").trim().toLowerCase();
+          const isRawMaterial = sourceType === "materia prima";
+          const isDirectInternal = !isRawMaterial && (sourceMode === "directo" || sourceMode === "preparacion-interna" || (!sourceMode && sourceType === "productos"));
+          return !sourceProduct || (!isRawMaterial && !isDirectInternal);
         });
-        if (missingMateriaPrima) {
-          return res.status(400).json({ error: `La materia prima ${missingMateriaPrima.nombre} no estÃ¡ registrada.` });
+        if (invalidIngredientSource) {
+          return res.status(400).json({ error: `El ingrediente ${invalidIngredientSource.nombre} debe ser materia prima o una preparacion interna de control directo.` });
         }
       }
 

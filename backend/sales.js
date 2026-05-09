@@ -196,7 +196,7 @@ function createSalesHandlers({
           return null;
         }
 
-        if (inventoryMode === "directo" && Number(producto.stock || 0) < itemCantidad) {
+        if (["directo", "preparacion-interna"].includes(inventoryMode) && Number(producto.stock || 0) < itemCantidad) {
           return null;
         }
 
@@ -260,7 +260,7 @@ function createSalesHandlers({
           const cantidad = Number(component?.cantidad);
           const precio = component?.precio === undefined || component?.precio === null || component?.precio === "" ? 0 : Number(component.precio);
 
-          if (!componentProduct || !["materia-prima", "directo"].includes(componentMode) || Number.isNaN(cantidad) || cantidad <= 0 || Number.isNaN(precio) || precio < 0) {
+          if (!componentProduct || !["materia-prima", "directo", "preparacion-interna"].includes(componentMode) || Number.isNaN(cantidad) || cantidad <= 0 || Number.isNaN(precio) || precio < 0) {
             return null;
           }
 
@@ -683,7 +683,7 @@ function createSalesHandlers({
       validatedItems.forEach(item => {
         const producto = productos.find(p => String(p.id) === String(item.id));
         const inventoryMode = item.modoControl || getProductInventoryMode(producto);
-        if (producto && inventoryMode === "directo") {
+        if (producto && ["directo", "preparacion-interna"].includes(inventoryMode)) {
           producto.stock -= item.cantidad;
         }
 
@@ -1081,7 +1081,7 @@ function createSalesHandlers({
         const inventoryMode = item.modoControl || getProductInventoryMode(producto);
         const itemQuantity = Number(item.cantidad || 0);
 
-        if (producto && inventoryMode === "directo") {
+        if (producto && ["directo", "preparacion-interna"].includes(inventoryMode)) {
           addStock(productos, producto.id, itemQuantity, affectedProducts);
         }
 

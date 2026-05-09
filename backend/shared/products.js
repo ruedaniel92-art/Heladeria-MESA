@@ -10,6 +10,7 @@ function normalizeInventoryMode(value) {
     .replace(/[\u0300-\u036f]/g, "")
     .replace(/[\s_]+/g, "-");
   if (normalizedValue === "directo") return "directo";
+  if (["preparacion-interna", "preparacion", "preparacion-internal"].includes(normalizedLooseValue)) return "preparacion-interna";
   if (normalizedValue === "receta") return "receta";
   if (normalizedValue === "helado-sabores") return "helado-sabores";
   if (normalizedValue === "mixto") return "mixto";
@@ -101,11 +102,16 @@ function isPurchasableProduct(producto) {
   return modoControl === "materia-prima" || modoControl === "directo";
 }
 
+function isStockDirectMode(modoControl) {
+  return modoControl === "directo" || modoControl === "preparacion-interna";
+}
+
 module.exports = {
   getMateriaPrimaStockIncrement,
   getProductInventoryMode,
   ingredientsKey,
   isPurchasableProduct,
+  isStockDirectMode,
   normalizeIngredient,
   normalizeInventoryMode,
   normalizeNonNegativeNumber,

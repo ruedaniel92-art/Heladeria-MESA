@@ -13,6 +13,7 @@ const { createFlavorCatalogHandlers } = require("./backend/flavors");
 const { createFundHandlers } = require("./backend/funds");
 const { createInventoryHandlers } = require("./backend/inventory");
 const { createPaymentHandlers } = require("./backend/payments");
+const { createProductionHandlers } = require("./backend/production");
 const { createProductHandlers } = require("./backend/products");
 const { createPurchaseHandlers } = require("./backend/purchases");
 const { createSalesHandlers } = require("./backend/sales");
@@ -61,6 +62,7 @@ const COLLECTIONS = {
   toppingControls: "toppingControls",
   sauceControls: "sauceControls",
   inventoryMovements: "inventoryMovements",
+  productions: "productions",
   externalDebts: "externalDebts"
 };
 
@@ -248,6 +250,7 @@ let baldesControl = [];
 let toppingControls = [];
 let sauceControls = [];
 let inventoryMovements = [];
+let productions = [];
 let externalDebts = [];
 
 function assignCollectionData(collectionName, records) {
@@ -296,6 +299,9 @@ function assignCollectionData(collectionName, records) {
       break;
     case COLLECTIONS.inventoryMovements:
       inventoryMovements = records;
+      break;
+    case COLLECTIONS.productions:
+      productions = records;
       break;
     case COLLECTIONS.externalDebts:
       externalDebts = records;
@@ -574,7 +580,7 @@ protectModuleRoutes("compras", ["/compras"]);
 protectModuleRoutes("ventas", ["/ventas"]);
 protectModuleRoutes("pagos", ["/pagos", "/pagos-categorias", "/deudas-externas"]);
 protectModuleRoutes("efectivo", ["/efectivo"]);
-protectModuleRoutes("inventario", ["/inventario"]);
+protectModuleRoutes("inventario", ["/inventario", "/produccion"]);
 
 const { registerProductRoutes } = createProductHandlers({
   app,
@@ -774,6 +780,25 @@ const { registerInventoryRoutes } = createInventoryHandlers({
 });
 
 registerInventoryRoutes();
+
+const { registerProductionRoutes } = createProductionHandlers({
+  app,
+  asyncHandler,
+  buildInventoryMovement,
+  collections: COLLECTIONS,
+  commitBatch,
+  createDocId,
+  getCompras: () => compras,
+  getInventoryMovements: () => inventoryMovements,
+  getProductos: () => productos,
+  getProductions: () => productions,
+  hydrateStore,
+  setProductions: value => {
+    productions = value;
+  }
+});
+
+registerProductionRoutes();
 
 
 

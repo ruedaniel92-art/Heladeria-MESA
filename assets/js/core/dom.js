@@ -323,6 +323,7 @@ export function getDomRefs() {
   const inventoryKardexPanel = document.getElementById('inventory-kardex-panel');
   const inventoryInitialPanel = document.getElementById('inventory-initial-panel');
   const inventoryAdjustmentsPanel = document.getElementById('inventory-adjustments-panel');
+  const inventoryProductionPanel = document.getElementById('inventory-production-panel');
   const inventorySummarySearchInput = document.getElementById('inventory-summary-search');
   const inventorySummaryTypeFilterInput = document.getElementById('inventory-summary-type-filter');
   const inventorySummaryMovementFilterInput = document.getElementById('inventory-summary-movement-filter');
@@ -361,6 +362,25 @@ export function getDomRefs() {
   const inventoryAdjustmentUnitCostInput = document.getElementById('inventory-adjustment-unit-cost');
   const inventoryAdjustmentNoteInput = document.getElementById('inventory-adjustment-note');
   const inventoryAdjustmentStatus = document.getElementById('inventory-adjustment-status');
+  const productionForm = document.getElementById('production-form');
+  const productionTargetProductInput = document.getElementById('production-target-product');
+  const productionDateInput = document.getElementById('production-date');
+  const productionQuantityInput = document.getElementById('production-quantity');
+  const productionWasteInput = document.getElementById('production-waste');
+  const productionNoteInput = document.getElementById('production-note');
+  const productionIngredients = document.getElementById('production-ingredients');
+  const addProductionIngredientButton = document.getElementById('add-production-ingredient');
+  const cancelProductionEditButton = document.getElementById('cancel-production-edit');
+  const productionStatus = document.getElementById('production-status');
+  const productionFilterSearchInput = document.getElementById('production-filter-search');
+  const productionFilterProductInput = document.getElementById('production-filter-product');
+  const productionFilterDateModeInput = document.getElementById('production-filter-date-mode');
+  const productionFilterDateStartField = document.getElementById('production-filter-date-start-field');
+  const productionFilterDateStartInput = document.getElementById('production-filter-date-start');
+  const productionFilterDateEndField = document.getElementById('production-filter-date-end-field');
+  const productionFilterDateEndInput = document.getElementById('production-filter-date-end');
+  const clearProductionFiltersButton = document.getElementById('clear-production-filters');
+  const productionRecords = document.getElementById('production-records');
   const flavorForm = document.getElementById('flavor-form');
   const flavorNameInput = document.getElementById('flavor-name');
   const flavorSubmitButton = document.getElementById('flavor-submit');
@@ -778,6 +798,7 @@ export function getDomRefs() {
     inventoryKardexPanel,
     inventoryInitialPanel,
     inventoryAdjustmentsPanel,
+    inventoryProductionPanel,
     inventorySummarySearchInput,
     inventorySummaryTypeFilterInput,
     inventorySummaryMovementFilterInput,
@@ -816,6 +837,25 @@ export function getDomRefs() {
     inventoryAdjustmentUnitCostInput,
     inventoryAdjustmentNoteInput,
     inventoryAdjustmentStatus,
+    productionForm,
+    productionTargetProductInput,
+    productionDateInput,
+    productionQuantityInput,
+    productionWasteInput,
+    productionNoteInput,
+    productionIngredients,
+    addProductionIngredientButton,
+    cancelProductionEditButton,
+    productionStatus,
+    productionFilterSearchInput,
+    productionFilterProductInput,
+    productionFilterDateModeInput,
+    productionFilterDateStartField,
+    productionFilterDateStartInput,
+    productionFilterDateEndField,
+    productionFilterDateEndInput,
+    clearProductionFiltersButton,
+    productionRecords,
     flavorForm,
     flavorNameInput,
     flavorSubmitButton,

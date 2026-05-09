@@ -91,5 +91,62 @@ module.exports = [
         restore();
       }
     }
+  },
+  {
+    name: "producto con receta acepta preparacion interna como ingrediente",
+    async run() {
+      const { app, restore } = loadApp();
+      try {
+        await withServer(app, async baseUrl => {
+          const token = await bootstrapAdmin(baseUrl);
+
+          const createProduct = async payload => {
+            const response = await fetch(`${baseUrl}/productos`, {
+              method: "POST",
+              headers: jsonAuthHeaders(token),
+              body: JSON.stringify(payload)
+            });
+            assert.equal(response.status, 201);
+            return (await response.json()).producto;
+          };
+
+          const pureFresa = await createProduct({
+            nombre: "Pure fresa prueba",
+            tipo: "productos",
+            stockMin: 1,
+            precio: 0,
+            modoControl: "preparacion-interna"
+          });
+
+          const leche = await createProduct({
+            nombre: "Leche prueba",
+            tipo: "materia prima",
+            stockMin: 1,
+            medida: "litro",
+            rendimientoPorCompra: 1
+          });
+
+          const recipeProductResponse = await fetch(`${baseUrl}/productos`, {
+            method: "POST",
+            headers: jsonAuthHeaders(token),
+            body: JSON.stringify({
+              nombre: "Batido especial prueba",
+              tipo: "producto terminado",
+              stockMin: 0,
+              precio: 45,
+              modoControl: "receta",
+              ingredientes: [
+                { id: pureFresa.id, nombre: pureFresa.nombre, cantidad: 0.2 },
+                { id: leche.id, nombre: leche.nombre, cantidad: 0.3 }
+              ]
+            })
+          });
+
+          assert.equal(recipeProductResponse.status, 201);
+        });
+      } finally {
+        restore();
+      }
+    }
   }
 ];
