@@ -1,3 +1,5 @@
+const { settle, write } = require("./shared/closures");
+const { revisionWrite, refreshSales } = require("./shared/shift");
 const { planStockLayers } = require("./shared/stock-layers");
 
 function createControlHandlers({
@@ -29,7 +31,9 @@ function createControlHandlers({
   getVentas,
   hydrateStore,
   repairConsumableControls,
-  saveRecord
+  getCurrentFundSettings,
+  getSchedule,
+  scheduleCheck
 }) {
   const controlConfigs = {
     bucket: {
@@ -52,9 +56,8 @@ function createControlHandlers({
       noLayerMessage: entity => `No hay una unidad de compra disponible para abrir un nuevo balde de ${entity.nombre}.`,
       duplicateMessage: "Ya hay un balde abierto para este sabor.",
       openMessage: "Balde abierto correctamente.",
-      alreadyClosedMessage: "El balde ya estÃ¡ cerrado.",
+      alreadyClosedMessage: "El balde ya está cerrado.",
       closeNotFoundMessage: "Balde no encontrado.",
-      invalidYieldMessage: "El rendimiento real del balde debe ser mayor a cero.",
       closeMessage: "Balde cerrado correctamente y costo final aplicado a las ventas asociadas."
     },
     topping: {
@@ -77,9 +80,8 @@ function createControlHandlers({
       noLayerMessage: entity => `No hay una unidad de compra disponible para abrir ${entity.nombre}.`,
       duplicateMessage: "Ya hay un control abierto para este topping.",
       openMessage: "Control de topping abierto correctamente.",
-      alreadyClosedMessage: "El control de topping ya estÃ¡ cerrado.",
+      alreadyClosedMessage: "El control de topping ya está cerrado.",
       closeNotFoundMessage: "Control de topping no encontrado.",
-      invalidYieldMessage: "El rendimiento real del topping debe ser mayor a cero.",
       closeMessage: "Control de topping cerrado correctamente y costo final aplicado a las ventas asociadas."
     },
     sauce: {
@@ -102,9 +104,8 @@ function createControlHandlers({
       noLayerMessage: entity => `No hay una unidad de compra disponible para abrir ${entity.nombre}.`,
       duplicateMessage: "Ya hay un control abierto para esta salsa/aderezo.",
       openMessage: "Control de salsa/aderezo abierto correctamente.",
-      alreadyClosedMessage: "El control de salsa/aderezo ya estÃ¡ cerrado.",
+      alreadyClosedMessage: "El control de salsa/aderezo ya está cerrado.",
       closeNotFoundMessage: "Control de salsa/aderezo no encontrado.",
-      invalidYieldMessage: "El rendimiento real de la salsa/aderezo debe ser mayor a cero.",
       closeMessage: "Control de salsa/aderezo cerrado correctamente y costo final aplicado a las ventas asociadas."
     }
   };
@@ -117,6 +118,7 @@ function createControlHandlers({
       materiaPrimaId: entity.materiaPrimaId,
       materiaPrimaNombre: entity.materiaPrimaNombre,
       fechaApertura: fechaApertura.toISOString(),
+      registradoEn: new Date().toISOString(),
       fechaCierre: null,
       estado: "abierto",
       porcionesVendidas: 0,
@@ -130,14 +132,12 @@ function createControlHandlers({
     };
   }
 
-  function applyCloseInventoryMerma(kind, config, control) {
+  function reserveRemainder(kind, config, control) {
     if (getInventoryMovements().some(m => m.tipo === "cierre-control" && m.controlKind === kind && m.controlId === control.id)) {
       return { error: config.alreadyClosedMessage };
     }
-    const mermaQuantity = Math.max(Number(control.mermaReal || 0), 0);
-    if (mermaQuantity <= 0) {
-      return { movement: null, affectedProduct: null };
-    }
+    const reserved = Math.max(Number(control.rendimientoTeorico) - Number(control.porcionesVendidas), 0);
+    if (!Number.isFinite(reserved)) return { error: "Revisá el rendimiento del envase." };
 
     const producto = getProductos().find(item => String(item.id) === String(control.materiaPrimaId || ""));
     if (!producto) {
@@ -149,12 +149,12 @@ function createControlHandlers({
     }
 
     const previousStock = Number(producto.stock || 0);
-    const nextStock = previousStock - mermaQuantity;
+    const nextStock = previousStock - reserved;
     if (nextStock < -0.0000001) {
       return {
         movement: null,
         affectedProduct: null,
-        error: `No hay stock suficiente para registrar la merma de ${config.label}.`
+        error: `No hay stock suficiente para cerrar el envase.`
       };
     }
 
@@ -162,16 +162,16 @@ function createControlHandlers({
       targets: [...getSabores(), ...getToppings(), ...getSalsas()],
         sales: getVentas(), purchases: getCompras(), collection: collections.inventoryMovements });
     const field = kind === "bucket" ? "flavorId" : config.controlIdField;
-    const usage = layers.take(producto.id, mermaQuantity, { field, id: control[config.controlIdField] });
-    if (!usage) return { error: "La merma supera el saldo disponible de este control." };
+    const usage = reserved <= 1e-7 ? { consumedLayers: [] } : layers.take(producto.id, reserved, { field, id: control[config.controlIdField] });
+    if (!usage) return { error: "El cierre supera el saldo disponible de este control." };
     producto.stock = Math.max(nextStock, 0);
     const movement = buildInventoryMovement({
       producto,
       tipo: "cierre-control",
       direccion: "salida",
-      cantidad: mermaQuantity,
+      cantidad: reserved,
       fecha: control.fechaCierre || new Date().toISOString(),
-      observacion: `Merma por cierre de ${config.label} ${control[config.controlNameField] || ""}`.trim(),
+      observacion: "Reserva de cierre",
       referencia: "Cierre de control",
       saldoAnterior: previousStock,
       saldoNuevo: producto.stock,
@@ -195,7 +195,10 @@ function createControlHandlers({
 
   function registerOpenRoute(kind, config) {
     app.post(config.openPath, asyncHandler(async (req, res) => {
-      await hydrateStore();
+      await refreshSales(hydrateStore, collections);
+      await hydrateStore([collections.productos, collections.compras, collections.inventoryMovements,
+        collections.sabores, collections.toppings, collections.salsas, collections.closureSchedule,
+        collections.baldesControl, collections.toppingControls, collections.sauceControls], { forceRefresh: true });
       const entityId = req.body?.[config.requestIdField] !== undefined && req.body?.[config.requestIdField] !== null
         ? String(req.body[config.requestIdField])
         : "";
@@ -205,8 +208,8 @@ function createControlHandlers({
       if (!entityId) {
         return res.status(400).json({ error: config.selectMessage });
       }
-      if (Number.isNaN(fechaApertura.getTime())) {
-        return res.status(400).json({ error: "La fecha de apertura no es vÃ¡lida." });
+      if (Number.isNaN(fechaApertura.getTime()) || fechaApertura.getTime() > Date.now() + 60000) {
+        return res.status(400).json({ error: "La fecha de apertura no es válida." });
       }
 
       const entity = config.entityGetter().find(item => String(item.id) === entityId);
@@ -236,14 +239,17 @@ function createControlHandlers({
       applyConsumableCostSnapshot(control, assignedLayer);
 
       config.controlGetter().push(control);
-      await saveRecord(config.collection, control);
+      await commitBatch([revisionWrite(), { type: "create", collection: config.collection, id: control.id, data: control }]);
       res.status(201).json({ message: config.openMessage, [config.responseKey]: control });
     }));
   }
 
   function registerCloseRoute(kind, config) {
     app.post(config.closePath, asyncHandler(async (req, res) => {
-      await hydrateStore();
+      await refreshSales(hydrateStore, collections);
+      await hydrateStore([collections.productos, collections.compras, collections.inventoryMovements,
+        collections.sabores, collections.toppings, collections.salsas, collections.closureSchedule,
+        collections.baldesControl, collections.toppingControls, collections.sauceControls], { forceRefresh: true });
       const { id } = req.params;
       const current = config.controlGetter().find(item => String(item.id) === String(id));
       const control = current && { ...current };
@@ -255,56 +261,50 @@ function createControlHandlers({
       }
 
       const observacion = String(req.body?.observacion || "").trim();
-      const fechaCierre = req.body?.fechaCierre ? new Date(req.body.fechaCierre) : new Date();
-      const rendimientoRealRaw = req.body?.rendimientoReal;
+      const fechaCierre = req.authUser.role === "admin" && req.body?.fechaCierre ? new Date(req.body.fechaCierre) : new Date();
+
       if (Number.isNaN(fechaCierre.getTime())) {
-        return res.status(400).json({ error: "La fecha de cierre no es vÃ¡lida." });
+        return res.status(400).json({ error: "La fecha de cierre no es válida." });
       }
 
       ensureConsumableControlSnapshot(kind, control);
-      const rendimientoReal = rendimientoRealRaw === undefined || rendimientoRealRaw === null || rendimientoRealRaw === ""
-        ? Math.max(Number(control.rendimientoTeorico || 0), Number(control.porcionesVendidas || 0), 1)
-        : Number(rendimientoRealRaw);
-      if (!Number.isFinite(rendimientoReal) || rendimientoReal <= 0) {
-        return res.status(400).json({ error: config.invalidYieldMessage });
+      if (fechaCierre < new Date(control.fechaApertura) || fechaCierre.getTime() > Date.now() + 60000) {
+        return res.status(400).json({ error: "Revisá la fecha de cierre y de apertura." });
       }
-      if (rendimientoReal < Number(control.porcionesVendidas || 0)) {
-        return res.status(400).json({ error: "El rendimiento real no puede ser menor que las porciones ya vendidas." });
-      }
-
-      control.estado = "cerrado";
+      const hours = getCurrentFundSettings().closureHours ?? 48;
       control.fechaCierre = fechaCierre.toISOString();
+      control.cierreDefinitivoDesde = new Date(fechaCierre.getTime() + hours * 3600000).toISOString();
+      control.cerradoPor = req.authUser.id;
       control.observacionCierre = observacion || null;
-      control.rendimientoReal = rendimientoReal;
-      control.mermaReal = Math.max(Number(control.rendimientoTeorico || 0) - rendimientoReal, 0);
-      control.costoPorcionFinal = rendimientoReal > 0 ? Number(control.costoAperturaTotal || 0) / rendimientoReal : 0;
-      if (!Number.isFinite(control.costoPorcionFinal)) return res.status(400).json({ error: config.invalidYieldMessage });
-      control.costoEstado = "final";
-
-      const inventoryResult = applyCloseInventoryMerma(kind, config, control);
+      const inventoryResult = reserveRemainder(kind, config, control);
       if (inventoryResult.error) {
         return res.status(400).json({ error: inventoryResult.error });
       }
 
-      const affectedSales = applyFinalCostToSalesForControl(kind, control);
+      const costs = settle(kind, control, getInventoryMovements(), collections, applyFinalCostToSalesForControl);
+      const task = { id: kind + "-" + control.id, kind, controlId: control.id, due: Date.parse(control.cierreDefinitivoDesde) };
+      if (control.estado === "pendiente") costs.push(write(collections.closureSchedule, task));
       await commitBatch([
-        { type: "set", collection: config.collection, id: control.id, data: control },
+        revisionWrite(), write(config.collection, control),
         ...(inventoryResult.affectedProduct ? [
           { type: "set", collection: collections.productos, id: inventoryResult.affectedProduct.id, data: inventoryResult.affectedProduct }
         ] : []),
         ...(inventoryResult.operations || []),
-        ...(inventoryResult.movement ? [
-          { type: "set", collection: collections.inventoryMovements, id: inventoryResult.movement.id, data: inventoryResult.movement }
-        ] : []),
-        ...affectedSales.map(venta => ({ type: "set", collection: collections.ventas, id: venta.id, data: venta }))
+        ...costs
       ]);
-      res.json({ message: config.closeMessage, [config.responseKey]: control });
+      if (control.estado === "pendiente") scheduleCheck(Math.min(task.due, ...getSchedule().map(t => t.due)));
+      const message = control.estado === "revision" ? "Cierre sin ventas. Revisá la jornada."
+        : control.estado === "pendiente" ? "Envase cerrado. El costo se actualizará automáticamente." : config.closeMessage;
+      res.json({ message, [config.responseKey]: control });
     }));
   }
 
   function registerRepairRoute() {
     app.post("/controles/reparar-historico", asyncHandler(async (req, res) => {
-      await hydrateStore();
+      await refreshSales(hydrateStore, collections);
+      await hydrateStore([collections.productos, collections.compras, collections.inventoryMovements,
+        collections.sabores, collections.toppings, collections.salsas, collections.closureSchedule,
+        collections.baldesControl, collections.toppingControls, collections.sauceControls], { forceRefresh: true });
 
       const bucketSummary = repairConsumableControls("bucket");
       const toppingSummary = repairConsumableControls("topping");
@@ -330,7 +330,7 @@ function createControlHandlers({
       };
 
       res.json({
-        message: "ReparaciÃ³n histÃ³rica completada correctamente.",
+        message: "Reparación histórica completada correctamente.",
         summary
       });
     }));
@@ -345,7 +345,31 @@ function createControlHandlers({
     registerRepairRoute();
   }
 
-  return { registerControlRoutes };
+  // Materialize expired closures on access, including days without a daily sheet.
+  async function settleDue() {
+    await hydrateStore([collections.closureSchedule], { forceRefresh: true });
+    const now = Date.now();
+    const tasks = getSchedule();
+    const pending = tasks.filter(t => t.due <= now);
+    if (pending.length) {
+      await refreshSales(hydrateStore, collections);
+      await hydrateStore([...pending.map(t => controlConfigs[t.kind].collection), collections.inventoryMovements], { forceRefresh: true });
+      const ops = [revisionWrite()];
+      for (const task of pending) {
+        const config = controlConfigs[task.kind];
+        const control = config.controlGetter().find(c => c.id === task.controlId);
+        if (control?.estado === "pendiente") {
+          ops.push(...settle(task.kind, control, getInventoryMovements(), collections, applyFinalCostToSalesForControl, now));
+          ops.push(write(config.collection, control));
+        }
+        ops.push({ type: "delete", collection: collections.closureSchedule, id: task.id });
+      }
+      await commitBatch(ops);
+    }
+    scheduleCheck(Math.min(...tasks.filter(t => t.due > now).map(t => t.due)));
+  }
+
+  return { registerControlRoutes, settleDue };
 }
 
 module.exports = { createControlHandlers };

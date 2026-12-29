@@ -399,7 +399,7 @@ function createConsumableHelpers({
     // A cost repair must preserve physical waste, its lot allocations and the measured yield.
     for (const control of config.controlList) {
       ensureConsumableControlSnapshot(kind, control);
-      if (control.estado !== 'cerrado') continue;
+      if (control.estado !== 'cerrado' || control.cierreDefinitivoDesde) continue;
       const waste = findExistingConsumableCloseMovements(kind, control)
         .reduce((sum, m) => sum + Number(m.cantidad || 0), 0);
       control.mermaReal = waste;

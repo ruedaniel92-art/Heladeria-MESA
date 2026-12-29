@@ -1,3 +1,4 @@
+const { saleControls, specs, settle } = require("./shared/closures");
 const { dailySheet, prepareDaily } = require("./shared/daily-sales");
 const { dayOf, refreshSales, revisionWrite, paymentDetails } = require("./shared/shift");
 const { invoicePayment } = require("./shared/invoice-payment");
@@ -13,6 +14,7 @@ function createSalesHandlers({
   calculateSaleInvoiceTotal,
   collections,
   commitBatch,
+  applyFinalCostToSalesForControl,
   createDocId,
   creditPaymentMethods,
   ensureConsumableControlSnapshot,
@@ -113,10 +115,10 @@ function createSalesHandlers({
         ...pick(item, "id nombre materiaPrimaId materiaPrimaNombre precio"),
         availableStock: available(item.id)
       }));
-      const open = (list, key) => list.filter(c => c.estado === "abierto").map(c => pick(c, "id estado " + key));
+      const open = (list, key) => list.filter(c => c.estado === "abierto" || c.cierreDefinitivoDesde && c.rendimientoTeorico > c.porcionesVendidas).map(c => pick(c, "id estado fechaApertura fechaCierre cierreDefinitivoDesde porcionesVendidas rendimientoTeorico " + key));
       res.json({
         productos: getProductos().map(item => ({
-          ...pick(item, "id nombre precio tipo modoControl stock medida controlSabores rendimientoPorCompra pelotasPorUnidad"),
+          ...pick(item, "id nombre barcode precio tipo modoControl stock medida controlSabores rendimientoPorCompra pelotasPorUnidad"),
           ingredientes: (item.ingredientes || []).map(i => pick(i, "id nombre cantidad linkedType linkedId linkedName flavorId flavorName toppingId toppingName sauceId sauceName"))
         })),
         sabores: options(getSabores(), getFlavorAvailableStock),
@@ -145,11 +147,10 @@ function createSalesHandlers({
 
     async function registerSale(req, res, daily) {
       await refreshSales(hydrateStore, collections);
-      if (daily) await hydrateStore([...dailyCatalog, collections.baldesControl, collections.toppingControls,
+      await hydrateStore([...dailyCatalog, collections.baldesControl, collections.toppingControls,
         collections.sauceControls, collections.inventoryMovements, collections.compras], { forceRefresh: true });
       const payload = daily ? prepareDaily(req.body, sheet(req.body?.date)) : req.body || {};
       await hydrateStore();
-      const productos = getProductos();
       const ventas = getVentas();
       const sabores = getSabores();
       const toppings = getToppings();
@@ -214,6 +215,18 @@ function createSalesHandlers({
         return res.status(400).json({ error: "Monto recibido inválido para ventas de contado." });
       }
 
+      const controls = saleControls({
+        groups: { bucket: baldesControl, topping: toppingControls, sauce: sauceControls },
+        date: dayOf(fecha), daily, user: req.authUser, reason: req.body?.closureReason,
+        products: getProductos(), movements: getInventoryMovements(), collections, applyCosts: applyFinalCostToSalesForControl
+      });
+      const productos = controls.stock;
+      const available = {
+        bucket: id => getFlavorAvailableStock(id) + controls.extra("bucket", id),
+        topping: id => getToppingAvailableStock(id) + controls.extra("topping", id),
+        sauce: id => getSauceAvailableStock(id) + controls.extra("sauce", id)
+      };
+      const linkedInputs = new Set([...sabores, ...toppings, ...salsas].map(o => String(o.materiaPrimaId)));
       let saleValidationError = "";
       const validatedItems = invoiceItems.map(item => {
         if (!item || typeof item !== "object" || Array.isArray(item)) return null;
@@ -327,7 +340,7 @@ function createSalesHandlers({
             const registeredFlavor = sourceId
               ? sabores.find(entry => String(entry.id) === sourceId)
               : sabores.find(entry => entry.nombre.toLowerCase() === componentName.toLowerCase());
-            const activeBucket = registeredFlavor ? getActiveBucketForFlavor(registeredFlavor.id) : null;
+            const activeBucket = registeredFlavor ? controls.find("bucket", registeredFlavor.id) : null;
             componentProduct = registeredFlavor
               ? productos.find(entry => String(entry.id) === String(registeredFlavor.materiaPrimaId))
               : null;
@@ -339,7 +352,7 @@ function createSalesHandlers({
             const registeredTopping = sourceId
               ? toppings.find(entry => String(entry.id) === sourceId)
               : toppings.find(entry => entry.nombre.toLowerCase() === componentName.toLowerCase());
-            const activeToppingControl = registeredTopping ? getActiveToppingControlForTopping(registeredTopping.id) : null;
+            const activeToppingControl = registeredTopping ? controls.find("topping", registeredTopping.id) : null;
             componentProduct = registeredTopping
               ? productos.find(entry => String(entry.id) === String(registeredTopping.materiaPrimaId))
               : null;
@@ -351,7 +364,7 @@ function createSalesHandlers({
             const registeredSauce = sourceId
               ? salsas.find(entry => String(entry.id) === sourceId)
               : salsas.find(entry => entry.nombre.toLowerCase() === componentName.toLowerCase());
-            const activeSauceControl = registeredSauce ? getActiveSauceControlForSauce(registeredSauce.id) : null;
+            const activeSauceControl = registeredSauce ? controls.find("sauce", registeredSauce.id) : null;
             componentProduct = registeredSauce
               ? productos.find(entry => String(entry.id) === String(registeredSauce.materiaPrimaId))
               : null;
@@ -367,6 +380,10 @@ function createSalesHandlers({
             return null;
           }
 
+          if (normalizedSourceCategory === "producto" && linkedInputs.has(String(componentProduct.id))) {
+            saleValidationError = "Elegí el sabor, topping o salsa vinculado a la materia prima.";
+            return null;
+          }
           if ((normalizedSourceCategory === "sabor" && !baldeControlId)
             || (normalizedSourceCategory === "topping" && !toppingControlId)
             || (normalizedSourceCategory === "salsa" && !sauceControlId)) {
@@ -436,31 +453,35 @@ function createSalesHandlers({
             if ((flavorId && !linkedFlavor) || (toppingId && !linkedTopping) || (sauceId && !linkedSauce)) {
               return null;
             }
+            if (linkedInputs.has(String(materiaPrima.id)) && [linkedFlavor, linkedTopping, linkedSauce].filter(Boolean).length !== 1) {
+              saleValidationError = "Revisá el sabor, topping o salsa de la receta antes de vender.";
+              return null;
+            }
             const cantidad = consumoUnitario * itemCantidad;
-            const activeBucket = linkedFlavor ? getActiveBucketForFlavor(linkedFlavor.id) : null;
+            const activeBucket = linkedFlavor ? controls.find("bucket", linkedFlavor.id) : null;
             if (linkedFlavor && !activeBucket) {
               saleValidationError = `No se puede vender ${producto.nombre}: el sabor ${linkedFlavor.nombre} de la receta no tiene balde abierto.`;
               return null;
             }
-            const activeToppingControl = linkedTopping ? getActiveToppingControlForTopping(linkedTopping.id) : null;
+            const activeToppingControl = linkedTopping ? controls.find("topping", linkedTopping.id) : null;
             if (linkedTopping && !activeToppingControl) {
               saleValidationError = `No se puede vender ${producto.nombre}: el topping ${linkedTopping.nombre} de la receta no esta abierto.`;
               return null;
             }
-            const activeSauceControl = linkedSauce ? getActiveSauceControlForSauce(linkedSauce.id) : null;
+            const activeSauceControl = linkedSauce ? controls.find("sauce", linkedSauce.id) : null;
             if (linkedSauce && !activeSauceControl) {
               saleValidationError = `No se puede vender ${producto.nombre}: la salsa ${linkedSauce.nombre} de la receta no esta abierta.`;
               return null;
             }
-            if (linkedFlavor && getFlavorAvailableStock(linkedFlavor.id) < cantidad) {
+            if (linkedFlavor && available.bucket(linkedFlavor.id) < cantidad) {
               saleValidationError = `No hay stock suficiente del sabor ${linkedFlavor.nombre} para vender ${producto.nombre}.`;
               return null;
             }
-            if (linkedTopping && getToppingAvailableStock(linkedTopping.id) < cantidad) {
+            if (linkedTopping && available.topping(linkedTopping.id) < cantidad) {
               saleValidationError = `No hay stock suficiente del topping ${linkedTopping.nombre} para vender ${producto.nombre}.`;
               return null;
             }
-            if (linkedSauce && getSauceAvailableStock(linkedSauce.id) < cantidad) {
+            if (linkedSauce && available.sauce(linkedSauce.id) < cantidad) {
               saleValidationError = `No hay stock suficiente de la salsa ${linkedSauce.nombre} para vender ${producto.nombre}.`;
               return null;
             }
@@ -514,7 +535,7 @@ function createSalesHandlers({
         }
 
         if (requiresFlavorControl) {
-          const missingActiveBucket = groupedSabores.find(flavor => !getActiveBucketForFlavor(flavor.id));
+          const missingActiveBucket = groupedSabores.find(flavor => !controls.find("bucket", flavor.id));
           if (missingActiveBucket) {
             return null;
           }
@@ -556,12 +577,12 @@ function createSalesHandlers({
           }
 
           if (toppingRegistrado) {
-            const activeToppingControl = getActiveToppingControlForTopping(toppingRegistrado.id);
+            const activeToppingControl = controls.find("topping", toppingRegistrado.id);
             if (!activeToppingControl) {
               return null;
             }
 
-            if (getToppingAvailableStock(toppingRegistrado.id) < cantidad) {
+            if (available.topping(toppingRegistrado.id) < cantidad) {
               return null;
             }
 
@@ -587,12 +608,12 @@ function createSalesHandlers({
           }
 
           if (sauceRegistrada) {
-            const activeSauceControl = getActiveSauceControlForSauce(sauceRegistrada.id);
+            const activeSauceControl = controls.find("sauce", sauceRegistrada.id);
             if (!activeSauceControl) {
               return null;
             }
 
-            if (getSauceAvailableStock(sauceRegistrada.id) < cantidad) {
+            if (available.sauce(sauceRegistrada.id) < cantidad) {
               return null;
             }
 
@@ -659,18 +680,18 @@ function createSalesHandlers({
             return null;
           }
 
-          const activeBucket = selectedFlavor ? getActiveBucketForFlavor(selectedFlavor.id) : null;
-          if (selectedFlavor && (!activeBucket || getFlavorAvailableStock(selectedFlavor.id) < cantidad)) {
+          const activeBucket = selectedFlavor ? controls.find("bucket", selectedFlavor.id) : null;
+          if (selectedFlavor && (!activeBucket || available.bucket(selectedFlavor.id) < cantidad)) {
             return null;
           }
 
-          const activeToppingControl = selectedTopping ? getActiveToppingControlForTopping(selectedTopping.id) : null;
-          if (selectedTopping && (!activeToppingControl || getToppingAvailableStock(selectedTopping.id) < cantidad)) {
+          const activeToppingControl = selectedTopping ? controls.find("topping", selectedTopping.id) : null;
+          if (selectedTopping && (!activeToppingControl || available.topping(selectedTopping.id) < cantidad)) {
             return null;
           }
 
-          const activeSauceControl = selectedSauce ? getActiveSauceControlForSauce(selectedSauce.id) : null;
-          if (selectedSauce && (!activeSauceControl || getSauceAvailableStock(selectedSauce.id) < cantidad)) {
+          const activeSauceControl = selectedSauce ? controls.find("sauce", selectedSauce.id) : null;
+          if (selectedSauce && (!activeSauceControl || available.sauce(selectedSauce.id) < cantidad)) {
             return null;
           }
 
@@ -735,7 +756,7 @@ function createSalesHandlers({
           pelotasPorUnidad: requiresFlavorControl ? pelotasPorUnidad : null,
           adicionales: normalizedAdicionales,
           sabores: groupedSabores.map(flavor => {
-            const activeBucket = getActiveBucketForFlavor(flavor.id);
+            const activeBucket = controls.find("bucket", flavor.id);
             const bucketControl = activeBucket ? ensureConsumableControlSnapshot("bucket", activeBucket) : null;
             const provisionalCosts = getControlCostValues(bucketControl, false);
             return {
@@ -794,218 +815,45 @@ function createSalesHandlers({
       const settlement = normalizedPaymentType === "contado"
         ? paymentDetails(normalizedPaymentMethod, totalFactura, normalizedCashReceived, payload.paymentBreakdown, getCurrentFundSettings().cardRate)
         : {};
-      const layers = planStockLayers({ products: productos, movements: getInventoryMovements(),
+      controls.split(validatedItems);
+      const layers = planStockLayers({ products: getProductos(), movements: getInventoryMovements(),
         targets: [...getSabores(), ...getToppings(), ...getSalsas()],
         sales: getVentas(), purchases: getCompras(), collection: collections.inventoryMovements });
       const consumedLayers = [];
-      const used = new Map();
-      const availability = { flavorId: getFlavorAvailableStock, toppingId: getToppingAvailableStock, sauceId: getSauceAvailableStock };
-      for (const { productId, quantity, link } of saleConsumption(validatedItems)) {
-        if (link) {
-          if (daily) {
-            const lookup = { flavorId: getActiveBucketForFlavor, toppingId: getActiveToppingControlForTopping,
-              sauceId: getActiveSauceControlForSauce };
-            const control = lookup[link.field](link.id);
-            if (!control || dayOf(control.fechaApertura) > fecha) {
-              return res.status(409).json({ error: "El control abierto no corresponde a la fecha de la hoja. Revisa la apertura." });
-            }
+      // Validation included the reserved portions. Only fresh consumption changes stock.
+      const persisted = getProductos();
+      productos.forEach((p, index) => { p.stock = persisted[index].stock; });
+      const groups = { bucket: baldesControl, sauce: sauceControls, topping: toppingControls };
+      for (const item of validatedItems) {
+        const counted = new Set();
+        for (const { productId, quantity, link, entry } of saleConsumption([item])) {
+          const kind = Object.keys(specs).find(k => entry[specs[k][1]]);
+          const id = kind && entry[specs[kind][1]];
+          const reserved = controls.reserve(entry, quantity);
+          const parts = reserved || layers.take(productId, quantity, link)?.consumedLayers;
+          if (!parts) return res.status(409).json({ error: "El saldo no coincide con las entradas de inventario. Revisá el Kardex." });
+          if (daily && parts.some(part => part.date && dayOf(part.date) > fecha)) {
+            return res.status(409).json({ error: "Las existencias disponibles ingresaron después de la fecha seleccionada. Revisa el Kardex." });
           }
-          const key = link.field + ":" + link.id;
-          const count = (used.get(key) || 0) + quantity;
-          if (count > availability[link.field](link.id) + 1e-7) {
-            return res.status(400).json({ error: "Stock insuficiente del sabor, topping o salsa seleccionado." });
+          if (!reserved) {
+            const p = productos.find(p => String(p.id) === productId);
+            if (p.stock < quantity - 1e-7) return res.status(400).json({ error: "Stock insuficiente para la venta." });
+            p.stock = Math.max(p.stock - quantity, 0);
           }
-          used.set(key, count);
+          if (kind) {
+            const control = groups[kind].find(c => c.id === id);
+            control.porcionesVendidas += quantity;
+            if (!counted.has(control)) control.ventasAsociadas += 1;
+            counted.add(control);
+          }
+          consumedLayers.push(...parts.map(p => kind ? { ...p, controlKind: kind, controlId: id } : p));
         }
-        const allocation = layers.take(productId, quantity, link);
-        if (!allocation) return res.status(409).json({ error: "El saldo no coincide con las entradas de inventario. Revisa el Kardex." });
-        if (daily && allocation.consumedLayers.some(part => part.date && dayOf(part.date) > fecha)) {
-          return res.status(409).json({ error: "Las existencias disponibles ingresaron después de la fecha seleccionada. Revisa el Kardex." });
-        }
-        consumedLayers.push(...allocation.consumedLayers);
       }
-
-      validatedItems.forEach(item => {
-        const producto = productos.find(p => String(p.id) === String(item.id));
-        const inventoryMode = item.modoControl || getProductInventoryMode(producto);
-        if (producto && ["directo", "preparacion-interna"].includes(inventoryMode)) {
-          producto.stock -= item.cantidad;
-        }
-
-        if (inventoryMode === "receta" || inventoryMode === "mixto" || (inventoryMode === "personalizado" && Array.isArray(item.ingredientes) && item.ingredientes.length > 0)) {
-          (item.ingredientes || []).forEach(ingredient => {
-            const materiaPrima = productos.find(entry => String(entry.id) === String(ingredient.id));
-            if (materiaPrima) {
-              materiaPrima.stock -= Number(ingredient.cantidad || 0);
-            }
-            const activeBucket = ingredient.baldeControlId
-              ? baldesControl.find(bucket => String(bucket.id) === String(ingredient.baldeControlId) && bucket.estado === "abierto")
-              : null;
-            if (activeBucket) {
-              activeBucket.porcionesVendidas += Number(ingredient.cantidad || 0);
-            }
-            const activeToppingControl = ingredient.toppingControlId
-              ? toppingControls.find(control => String(control.id) === String(ingredient.toppingControlId) && control.estado === "abierto")
-              : null;
-            if (activeToppingControl) {
-              activeToppingControl.porcionesVendidas += Number(ingredient.cantidad || 0);
-            }
-            const activeSauceControl = ingredient.sauceControlId
-              ? sauceControls.find(control => String(control.id) === String(ingredient.sauceControlId) && control.estado === "abierto")
-              : null;
-            if (activeSauceControl) {
-              activeSauceControl.porcionesVendidas += Number(ingredient.cantidad || 0);
-            }
-          });
-          [...new Set((item.ingredientes || []).map(ingredient => String(ingredient.baldeControlId || "")).filter(Boolean))].forEach(controlId => {
-            const activeBucket = baldesControl.find(bucket => String(bucket.id) === controlId && bucket.estado === "abierto");
-            if (activeBucket) {
-              activeBucket.ventasAsociadas += 1;
-            }
-          });
-          [...new Set((item.ingredientes || []).map(ingredient => String(ingredient.toppingControlId || "")).filter(Boolean))].forEach(controlId => {
-            const activeToppingControl = toppingControls.find(control => String(control.id) === controlId && control.estado === "abierto");
-            if (activeToppingControl) {
-              activeToppingControl.ventasAsociadas += 1;
-            }
-          });
-          [...new Set((item.ingredientes || []).map(ingredient => String(ingredient.sauceControlId || "")).filter(Boolean))].forEach(controlId => {
-            const activeSauceControl = sauceControls.find(control => String(control.id) === controlId && control.estado === "abierto");
-            if (activeSauceControl) {
-              activeSauceControl.ventasAsociadas += 1;
-            }
-          });
-        }
-
-        if (inventoryMode === "personalizado") {
-          (item.componentes || []).forEach(component => {
-            const componentProduct = productos.find(entry => String(entry.id) === String(component.id));
-            if (componentProduct) {
-              componentProduct.stock -= Number(component.cantidadTotal || 0);
-            }
-            const activeBucket = component.baldeControlId
-              ? baldesControl.find(bucket => String(bucket.id) === String(component.baldeControlId) && bucket.estado === "abierto")
-              : null;
-            if (activeBucket) {
-              activeBucket.porcionesVendidas += Number(component.cantidadTotal || 0);
-            }
-            const activeToppingControl = component.toppingControlId
-              ? toppingControls.find(control => String(control.id) === String(component.toppingControlId) && control.estado === "abierto")
-              : null;
-            if (activeToppingControl) {
-              activeToppingControl.porcionesVendidas += Number(component.cantidadTotal || 0);
-            }
-            const activeSauceControl = component.sauceControlId
-              ? sauceControls.find(control => String(control.id) === String(component.sauceControlId) && control.estado === "abierto")
-              : null;
-            if (activeSauceControl) {
-              activeSauceControl.porcionesVendidas += Number(component.cantidadTotal || 0);
-            }
-          });
-
-          [...new Set((item.componentes || []).map(component => String(component.baldeControlId || "")).filter(Boolean))].forEach(controlId => {
-            const activeBucket = baldesControl.find(bucket => String(bucket.id) === controlId && bucket.estado === "abierto");
-            if (activeBucket) {
-              activeBucket.ventasAsociadas += 1;
-            }
-          });
-
-          [...new Set((item.componentes || []).map(component => String(component.toppingControlId || "")).filter(Boolean))].forEach(controlId => {
-            const activeToppingControl = toppingControls.find(control => String(control.id) === controlId && control.estado === "abierto");
-            if (activeToppingControl) {
-              activeToppingControl.ventasAsociadas += 1;
-            }
-          });
-
-          [...new Set((item.componentes || []).map(component => String(component.sauceControlId || "")).filter(Boolean))].forEach(controlId => {
-            const activeSauceControl = sauceControls.find(control => String(control.id) === controlId && control.estado === "abierto");
-            if (activeSauceControl) {
-              activeSauceControl.ventasAsociadas += 1;
-            }
-          });
-        }
-
-        if (inventoryMode === "helado-sabores" || inventoryMode === "mixto") {
-          item.sabores.forEach(flavor => {
-            const materiaPrimaFlavor = productos.find(entry => String(entry.id) === String(flavor.materiaPrimaId));
-            if (materiaPrimaFlavor) {
-              materiaPrimaFlavor.stock -= Number(flavor.porciones || 0);
-            }
-            const activeBucket = flavor.baldeControlId
-              ? baldesControl.find(bucket => String(bucket.id) === String(flavor.baldeControlId) && bucket.estado === "abierto")
-              : getActiveBucketForFlavor(flavor.id);
-            if (activeBucket) {
-              activeBucket.porcionesVendidas += Number(flavor.porciones || 0);
-            }
-          });
-
-          const bucketIds = [...new Set(item.sabores.map(flavor => String(flavor.baldeControlId || "")).filter(Boolean))];
-          bucketIds.forEach(bucketId => {
-            const activeBucket = baldesControl.find(bucket => String(bucket.id) === bucketId && bucket.estado === "abierto");
-            if (activeBucket) {
-              activeBucket.ventasAsociadas += 1;
-            }
-          });
-        }
-
-        (item.adicionales || []).forEach(adicional => {
-          if (adicional.materiaPrimaId) {
-            const materiaPrimaAdicional = productos.find(entry => String(entry.id) === String(adicional.materiaPrimaId));
-            if (materiaPrimaAdicional) {
-              materiaPrimaAdicional.stock -= Number(adicional.cantidad || 0);
-            }
-          }
-
-          const activeToppingControl = adicional.toppingControlId
-            ? toppingControls.find(control => String(control.id) === String(adicional.toppingControlId) && control.estado === "abierto")
-            : (adicional.id ? getActiveToppingControlForTopping(adicional.id) : null);
-          if (activeToppingControl) {
-            activeToppingControl.porcionesVendidas += Number(adicional.cantidad || 0);
-          }
-
-          const activeSauceControl = adicional.sauceControlId
-            ? sauceControls.find(control => String(control.id) === String(adicional.sauceControlId) && control.estado === "abierto")
-            : (adicional.id ? getActiveSauceControlForSauce(adicional.id) : null);
-          if (activeSauceControl) {
-            activeSauceControl.porcionesVendidas += Number(adicional.cantidad || 0);
-          }
-
-          const activeBucket = adicional.baldeControlId
-            ? baldesControl.find(bucket => String(bucket.id) === String(adicional.baldeControlId) && bucket.estado === "abierto")
-            : (adicional.flavorId ? getActiveBucketForFlavor(adicional.flavorId) : null);
-          if (activeBucket) {
-            activeBucket.porcionesVendidas += Number(adicional.cantidad || 0);
-          }
-        });
-
-        const bucketControlIds = [...new Set((item.adicionales || []).map(adicional => String(adicional.baldeControlId || "")).filter(Boolean))];
-        bucketControlIds.forEach(controlId => {
-          const activeBucket = baldesControl.find(bucket => String(bucket.id) === controlId && bucket.estado === "abierto");
-          if (activeBucket) {
-            activeBucket.ventasAsociadas += 1;
-          }
-        });
-
-        const toppingControlIds = [...new Set((item.adicionales || []).map(adicional => String(adicional.toppingControlId || "")).filter(Boolean))];
-        toppingControlIds.forEach(controlId => {
-          const activeToppingControl = toppingControls.find(control => String(control.id) === controlId && control.estado === "abierto");
-          if (activeToppingControl) {
-            activeToppingControl.ventasAsociadas += 1;
-          }
-        });
-
-        const sauceControlIds = [...new Set((item.adicionales || []).map(adicional => String(adicional.sauceControlId || "")).filter(Boolean))];
-        sauceControlIds.forEach(controlId => {
-          const activeSauceControl = sauceControls.find(control => String(control.id) === controlId && control.estado === "abierto");
-          if (activeSauceControl) {
-            activeSauceControl.ventasAsociadas += 1;
-          }
-        });
-      });
 
       const venta = {
         id: "fv-" + crypto.createHash("sha256").update(normalizedDocument.toUpperCase()).digest("hex"),
         consumedLayers,
+        ...(controls.audit.length ? { ajustesCierre: controls.audit } : {}),
         ...settlement,
         ...(daily ? { daily: payload.daily } : {}),
         createdBy: req.authUser.id,
@@ -1041,6 +889,7 @@ function createSalesHandlers({
       ensureSaleFinancialState(venta);
       ventas.push(venta);
       await commitBatch([
+        ...controls.finish(),
         revisionWrite(),
         ...layers.operations(),
         ...productos.map(producto => ({ type: "set", collection: collections.productos, id: producto.id, data: producto })),
@@ -1219,7 +1068,8 @@ function createSalesHandlers({
 
     app.post("/ventas/:id/anular", asyncHandler(async (req, res) => {
       await refreshSales(hydrateStore, collections);
-      await hydrateStore();
+      await hydrateStore([collections.productos, collections.baldesControl, collections.toppingControls,
+        collections.sauceControls, collections.inventoryMovements, collections.compras], { forceRefresh: true });
       const { id } = req.params;
       if (!id || typeof id !== "string" || !id.trim()) {
         return res.status(400).json({ error: "ID inválido" });
@@ -1243,77 +1093,47 @@ function createSalesHandlers({
       const affectedToppingControls = new Map();
       const affectedSauceControls = new Map();
 
-      (Array.isArray(venta.items) ? venta.items : []).forEach(item => {
+      const groups = { bucket: baldesControl, topping: toppingControls, sauce: sauceControls };
+      const affected = { bucket: affectedBuckets, topping: affectedToppingControls, sauce: affectedSauceControls };
+      for (const item of Array.isArray(venta.items) ? venta.items : []) {
         const producto = productos.find(entry => String(entry.id) === String(item.id));
-        const inventoryMode = item.modoControl || getProductInventoryMode(producto);
-        const itemQuantity = Number(item.cantidad || 0);
-
-        if (producto && ["directo", "preparacion-interna"].includes(inventoryMode)) {
-          addStock(productos, producto.id, itemQuantity, affectedProducts);
+        const modoControl = item.modoControl || getProductInventoryMode(producto);
+        const counted = new Set();
+        for (const { productId, quantity, entry } of saleConsumption([{ ...item, modoControl }])) {
+          addStock(productos, productId, quantity, affectedProducts);
+          const kind = Object.keys(specs).find(k => entry[specs[k][1]]);
+          if (!kind) continue;
+          const id = entry[specs[kind][1]];
+          decrementControlMetric(groups[kind], id, "porcionesVendidas", quantity, affected[kind]);
+          const key = kind + ":" + id;
+          if (counted.has(key)) continue;
+          decrementControlMetric(groups[kind], id, "ventasAsociadas", 1, affected[kind]);
+          counted.add(key);
         }
-
-        if (inventoryMode === "receta" || inventoryMode === "mixto" || (inventoryMode === "personalizado" && Array.isArray(item.ingredientes) && item.ingredientes.length > 0)) {
-          (item.ingredientes || []).forEach(ingredient => {
-            addStock(productos, ingredient.id, Number(ingredient.cantidad || 0), affectedProducts);
-            decrementControlMetric(baldesControl, ingredient.baldeControlId, "porcionesVendidas", Number(ingredient.cantidad || 0), affectedBuckets);
-            decrementControlMetric(toppingControls, ingredient.toppingControlId, "porcionesVendidas", Number(ingredient.cantidad || 0), affectedToppingControls);
-            decrementControlMetric(sauceControls, ingredient.sauceControlId, "porcionesVendidas", Number(ingredient.cantidad || 0), affectedSauceControls);
-          });
-          [...new Set((item.ingredientes || []).map(ingredient => String(ingredient.baldeControlId || "")).filter(Boolean))]
-            .forEach(controlId => decrementControlMetric(baldesControl, controlId, "ventasAsociadas", 1, affectedBuckets));
-          [...new Set((item.ingredientes || []).map(ingredient => String(ingredient.toppingControlId || "")).filter(Boolean))]
-            .forEach(controlId => decrementControlMetric(toppingControls, controlId, "ventasAsociadas", 1, affectedToppingControls));
-          [...new Set((item.ingredientes || []).map(ingredient => String(ingredient.sauceControlId || "")).filter(Boolean))]
-            .forEach(controlId => decrementControlMetric(sauceControls, controlId, "ventasAsociadas", 1, affectedSauceControls));
-        }
-
-        if (inventoryMode === "personalizado") {
-          (item.componentes || []).forEach(component => {
-            const quantity = Number(component.cantidadTotal || 0);
-            addStock(productos, component.id, quantity, affectedProducts);
-            decrementControlMetric(baldesControl, component.baldeControlId, "porcionesVendidas", quantity, affectedBuckets);
-            decrementControlMetric(toppingControls, component.toppingControlId, "porcionesVendidas", quantity, affectedToppingControls);
-            decrementControlMetric(sauceControls, component.sauceControlId, "porcionesVendidas", quantity, affectedSauceControls);
-          });
-
-          [...new Set((item.componentes || []).map(component => String(component.baldeControlId || "")).filter(Boolean))]
-            .forEach(controlId => decrementControlMetric(baldesControl, controlId, "ventasAsociadas", 1, affectedBuckets));
-          [...new Set((item.componentes || []).map(component => String(component.toppingControlId || "")).filter(Boolean))]
-            .forEach(controlId => decrementControlMetric(toppingControls, controlId, "ventasAsociadas", 1, affectedToppingControls));
-          [...new Set((item.componentes || []).map(component => String(component.sauceControlId || "")).filter(Boolean))]
-            .forEach(controlId => decrementControlMetric(sauceControls, controlId, "ventasAsociadas", 1, affectedSauceControls));
-        }
-
-        if (inventoryMode === "helado-sabores" || inventoryMode === "mixto") {
-          (item.sabores || []).forEach(flavor => {
-            const quantity = Number(flavor.porciones || 0);
-            addStock(productos, flavor.materiaPrimaId, quantity, affectedProducts);
-            decrementControlMetric(baldesControl, flavor.baldeControlId, "porcionesVendidas", quantity, affectedBuckets);
-          });
-
-          [...new Set((item.sabores || []).map(flavor => String(flavor.baldeControlId || "")).filter(Boolean))]
-            .forEach(controlId => decrementControlMetric(baldesControl, controlId, "ventasAsociadas", 1, affectedBuckets));
-        }
-
-        (item.adicionales || []).forEach(adicional => {
-          const quantity = Number(adicional.cantidad || 0);
-          addStock(productos, adicional.materiaPrimaId, quantity, affectedProducts);
-          decrementControlMetric(toppingControls, adicional.toppingControlId, "porcionesVendidas", quantity, affectedToppingControls);
-          decrementControlMetric(sauceControls, adicional.sauceControlId, "porcionesVendidas", quantity, affectedSauceControls);
-          decrementControlMetric(baldesControl, adicional.baldeControlId, "porcionesVendidas", quantity, affectedBuckets);
-        });
-
-        [...new Set((item.adicionales || []).map(adicional => String(adicional.baldeControlId || "")).filter(Boolean))]
-          .forEach(controlId => decrementControlMetric(baldesControl, controlId, "ventasAsociadas", 1, affectedBuckets));
-        [...new Set((item.adicionales || []).map(adicional => String(adicional.toppingControlId || "")).filter(Boolean))]
-          .forEach(controlId => decrementControlMetric(toppingControls, controlId, "ventasAsociadas", 1, affectedToppingControls));
-        [...new Set((item.adicionales || []).map(adicional => String(adicional.sauceControlId || "")).filter(Boolean))]
-          .forEach(controlId => decrementControlMetric(sauceControls, controlId, "ventasAsociadas", 1, affectedSauceControls));
-      });
+      }
 
       const layers = planStockLayers({ products: productos, movements: getInventoryMovements(),
         sales: getVentas(), purchases: getCompras(), collection: collections.inventoryMovements });
-      layers.restore(venta.consumedLayers);
+      const closureOps = [];
+      const restoreRefs = [];
+      const changes = new Map();
+      for (const part of venta.consumedLayers || []) {
+        const c = groups[part.controlKind]?.find(c => c.id === part.controlId);
+        if (!c?.cierreDefinitivoDesde) {
+          restoreRefs.push(part);
+          continue;
+        }
+        // A voided sale from an empty container goes back to its closure, never to a new container.
+        const movement = getInventoryMovements().find(m => m.controlKind === part.controlKind && m.controlId === c.id);
+        if (!movement) return res.status(409).json({ error: "Revisá el movimiento de cierre antes de anular." });
+        const p = productos.find(p => String(p.id) === String(part.productId));
+        p.stock -= part.quantity;
+        movement.consumedLayers.push(part);
+        movement.cantidad += part.quantity;
+        movement.saldoAnterior = movement.saldoNuevo + movement.cantidad;
+        changes.set(c, part.controlKind);
+      }
+      layers.restore(restoreRefs);
       venta.cancelledBy = req.authUser.id;
       venta.status = "anulada";
       venta.cancelledAt = new Date().toISOString();
@@ -1324,9 +1144,12 @@ function createSalesHandlers({
       venta.paidAt = null;
       venta.paymentReference = null;
       ensureSaleFinancialState(venta);
+      for (const [c, kind] of changes) {
+        closureOps.push(...settle(kind, c, getInventoryMovements(), collections, applyFinalCostToSalesForControl));
+      }
 
       await commitBatch([
-        revisionWrite(),
+        revisionWrite(), ...closureOps,
         ...layers.operations(),
         ...Array.from(affectedProducts.values()).map(producto => ({ type: "set", collection: collections.productos, id: producto.id, data: producto })),
         ...Array.from(affectedBuckets.values()).map(bucket => ({ type: "set", collection: collections.baldesControl, id: bucket.id, data: bucket })),

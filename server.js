@@ -58,6 +58,7 @@ const COLLECTIONS = {
   toppings: "toppings",
   salsas: "salsas",
   users: "users",
+  closureSchedule: "closureSchedule",
   baldesControl: "baldesControl",
   toppingControls: "toppingControls",
   sauceControls: "sauceControls",
@@ -246,6 +247,7 @@ let sabores = [];
 let toppings = [];
 let salsas = [];
 let users = [];
+let closureSchedule = [];
 let baldesControl = [];
 let toppingControls = [];
 let sauceControls = [];
@@ -287,6 +289,9 @@ function assignCollectionData(collectionName, records) {
       break;
     case COLLECTIONS.users:
       users = records;
+      break;
+    case COLLECTIONS.closureSchedule:
+      closureSchedule = records;
       break;
     case COLLECTIONS.baldesControl:
       baldesControl = records;
@@ -409,9 +414,9 @@ function syncPurchaseCardPendingPaymentOperations(compra, paymentEntry, operatio
 // but a write needs an exclusive snapshot until its batch has completed.
 let lastWrite = Promise.resolve();
 const activeReads = new Set();
-function asyncHandler(handler) {
+function asyncHandler(handler, exclusive = false) {
   return (req, res, next) => {
-    const read = req.method === "GET" || req.method === "HEAD";
+    const read = !exclusive && (req.method === "GET" || req.method === "HEAD");
     const ready = read ? lastWrite : Promise.all([lastWrite, ...activeReads]);
     const work = ready.then(() => handler(req, res, next)).catch(error => {
       const errorDetails = String(error?.details || error?.message || '').toLowerCase();
@@ -430,6 +435,7 @@ function asyncHandler(handler) {
 
       if (!res.headersSent) {
         return res.status(status).json({
+          ...(error.requiresClosureReason ? { requiresClosureReason: true } : {}),
           error: publicMessage
         });
       }
@@ -526,6 +532,7 @@ function getDefaultFundSettings() {
     openingBankBalance: 0,
     minimumCashReserve: 0,
     cardRate: 0,
+    closureHours: 48,
     createdAt: null,
     updatedAt: null
   };
@@ -658,12 +665,37 @@ app.use((req, res, next) => {
   return requirePermission(rule.permission, rule.subPermission)(req, res, next);
 });
 
+// Share one check across the parallel requests made when a screen loads.
+let nextClosureCheck = 0;
+let closureTimer;
+function scheduleCheck(at = Infinity) {
+  nextClosureCheck = Math.min(at, Date.now() + 30000);
+  if (require.main !== module) return;
+  // A resident server can settle even with the browser closed. Serverless
+  // instances recover the persisted schedule on the next authenticated access.
+  clearTimeout(closureTimer);
+  if (!Number.isFinite(at)) return;
+  closureTimer = setTimeout(() => {
+    const ready = Promise.all([lastWrite, ...activeReads]);
+    lastWrite = ready.then(settleDue).catch(() => {
+      invalidateStore();
+      scheduleCheck(Date.now() + 60000);
+    });
+  }, Math.max(10, at - Date.now()));
+  closureTimer.unref();
+}
+app.use(["/ventas", "/baldes-control", "/toppings-control", "/salsas-control", "/inventario/movimientos"], asyncHandler(async (req, res, next) => {
+  if (Date.now() >= nextClosureCheck || req.method !== "GET" || req.query.cierres === "1") {
+    await settleDue();
+  }
+  next();
+}, true));
+
 const { registerProductRoutes } = createProductHandlers({
   app,
   asyncHandler,
   collections: COLLECTIONS,
   createDocId,
-  deleteRecord,
   findProductoByIdOrName,
   getCompras: () => compras,
   getInventoryMovements: () => inventoryMovements,
@@ -677,7 +709,7 @@ const { registerProductRoutes } = createProductHandlers({
   normalizeNonNegativeNumber,
   normalizeProductType,
   productIdentityKey,
-  saveRecord,
+  commitBatch,
   setProductos: value => {
     productos = value;
   }
@@ -691,8 +723,8 @@ const readStockCatalog = asyncHandler(async (req, res) => {
   const options = rows => rows.map(({ id, nombre, materiaPrimaId, materiaPrimaNombre }) =>
     ({ id, nombre, materiaPrimaId, materiaPrimaNombre }));
   res.json({
-    productos: productos.map(({ id, nombre, tipo, modoControl, stock, stockMin, stockMinimo, medida, controlSabores, rendimientoPorCompra }) =>
-      ({ id, nombre, tipo, modoControl, stock, stockMin: stockMin ?? stockMinimo ?? 0, medida, controlSabores, rendimientoPorCompra })),
+    productos: productos.map(({ id, nombre, barcode, tipo, modoControl, stock, stockMin, stockMinimo, medida, controlSabores, rendimientoPorCompra }) =>
+      ({ id, nombre, barcode, tipo, modoControl, stock, stockMin: stockMin ?? stockMinimo ?? 0, medida, controlSabores, rendimientoPorCompra })),
     sabores: options(sabores),
     toppings: options(toppings),
     sauces: options(salsas)
@@ -734,7 +766,9 @@ const { registerFlavorCatalogRoutes } = createFlavorCatalogHandlers({
   asyncHandler,
   collections: COLLECTIONS,
   createDocId,
-  deleteRecord,
+  commitBatch,
+  getCompras: () => compras,
+  getInventoryMovements: () => inventoryMovements,
   getBaldesControl: () => baldesControl,
   getProductos: () => productos,
   getSalsas: () => salsas,
@@ -746,7 +780,6 @@ const { registerFlavorCatalogRoutes } = createFlavorCatalogHandlers({
   hydrateStore,
   normalizeFlavorName,
   normalizeProductType,
-  saveRecord,
   setSalsas: value => { salsas = value; },
   setSabores: value => { sabores = value; },
   setToppings: value => { toppings = value; }
@@ -754,7 +787,10 @@ const { registerFlavorCatalogRoutes } = createFlavorCatalogHandlers({
 
 registerFlavorCatalogRoutes();
 
-const { registerControlRoutes } = createControlHandlers({
+const { registerControlRoutes, settleDue } = createControlHandlers({
+  getSchedule: () => closureSchedule,
+  scheduleCheck,
+  getCurrentFundSettings,
   getCompras: () => compras,
   app,
   applyConsumableCostSnapshot,
@@ -814,6 +850,7 @@ const { registerPurchaseRoutes } = createPurchaseHandlers({
 
 registerPurchaseRoutes();
 const { registerSalesRoutes } = createSalesHandlers({
+  applyFinalCostToSalesForControl,
   getCurrentFundSettings,
   requirePermission,
   app,
@@ -873,7 +910,7 @@ const { registerFundRoutes } = createFundHandlers({
   app,
   asyncHandler,
   collections: COLLECTIONS,
-  createDocId,
+  commitBatch,
   getCurrentFundSettings,
   getFundTransfers: () => fundTransfers,
   hydrateStore,
@@ -954,6 +991,7 @@ module.exports = app;
 
 // Iniciar servidor local
 if (require.main === module) {
+  scheduleCheck(Date.now());
   const port = Number(process.env.PORT) || 3000;
   app.listen(port, () => {
     console.log(`Servidor en http://localhost:${port}`);
