@@ -1,3 +1,5 @@
+const { planStockLayers } = require("./shared/stock-layers");
+
 function createControlHandlers({
   app,
   applyConsumableCostSnapshot,
@@ -12,6 +14,7 @@ function createControlHandlers({
   getActiveSauceControlForSauce,
   getActiveToppingControlForTopping,
   getBaldesControl,
+  getCompras,
   getFlavorAvailableStock,
   getInventoryMovements,
   getNextConsumableLayer,
@@ -25,7 +28,6 @@ function createControlHandlers({
   getToppings,
   getVentas,
   hydrateStore,
-  removeConsumableCloseInventoryMovements,
   repairConsumableControls,
   saveRecord
 }) {
@@ -129,18 +131,19 @@ function createControlHandlers({
   }
 
   function applyCloseInventoryMerma(kind, config, control) {
-    const cleanupResult = removeConsumableCloseInventoryMovements(kind, control);
+    if (getInventoryMovements().some(m => m.tipo === "cierre-control" && m.controlKind === kind && m.controlId === control.id)) {
+      return { error: config.alreadyClosedMessage };
+    }
     const mermaQuantity = Math.max(Number(control.mermaReal || 0), 0);
     if (mermaQuantity <= 0) {
-      return { cleanupResult, movement: null, affectedProduct: cleanupResult.affectedProduct };
+      return { movement: null, affectedProduct: null };
     }
 
     const producto = getProductos().find(item => String(item.id) === String(control.materiaPrimaId || ""));
     if (!producto) {
       return {
-        cleanupResult,
         movement: null,
-        affectedProduct: cleanupResult.affectedProduct,
+        affectedProduct: null,
         error: "La materia prima vinculada al control no existe."
       };
     }
@@ -149,13 +152,18 @@ function createControlHandlers({
     const nextStock = previousStock - mermaQuantity;
     if (nextStock < -0.0000001) {
       return {
-        cleanupResult,
         movement: null,
-        affectedProduct: cleanupResult.affectedProduct,
+        affectedProduct: null,
         error: `No hay stock suficiente para registrar la merma de ${config.label}.`
       };
     }
 
+    const layers = planStockLayers({ products: getProductos(), movements: getInventoryMovements(),
+      targets: [...getSabores(), ...getToppings(), ...getSalsas()],
+        sales: getVentas(), purchases: getCompras(), collection: collections.inventoryMovements });
+    const field = kind === "bucket" ? "flavorId" : config.controlIdField;
+    const usage = layers.take(producto.id, mermaQuantity, { field, id: control[config.controlIdField] });
+    if (!usage) return { error: "La merma supera el saldo disponible de este control." };
     producto.stock = Math.max(nextStock, 0);
     const movement = buildInventoryMovement({
       producto,
@@ -168,13 +176,14 @@ function createControlHandlers({
       saldoAnterior: previousStock,
       saldoNuevo: producto.stock,
       extraFields: {
+        consumedLayers: usage.consumedLayers,
         controlKind: kind,
         controlId: control.id
       }
     });
     getInventoryMovements().push(movement);
 
-    return { cleanupResult, movement, affectedProduct: producto };
+    return { movement, affectedProduct: producto, operations: layers.operations() };
   }
 
   function registerListRoute(kind, config) {
@@ -214,7 +223,7 @@ function createControlHandlers({
       }
 
       const availableStock = config.availableStock(entity.id);
-      if (Number.isNaN(availableStock) || availableStock <= 0) {
+      if (!Number.isFinite(availableStock) || availableStock <= 0) {
         return res.status(400).json({ error: config.unavailableMessage(entity, materiaPrima) });
       }
 
@@ -236,7 +245,8 @@ function createControlHandlers({
     app.post(config.closePath, asyncHandler(async (req, res) => {
       await hydrateStore();
       const { id } = req.params;
-      const control = config.controlGetter().find(item => String(item.id) === String(id));
+      const current = config.controlGetter().find(item => String(item.id) === String(id));
+      const control = current && { ...current };
       if (!control) {
         return res.status(404).json({ error: config.closeNotFoundMessage });
       }
@@ -255,7 +265,7 @@ function createControlHandlers({
       const rendimientoReal = rendimientoRealRaw === undefined || rendimientoRealRaw === null || rendimientoRealRaw === ""
         ? Math.max(Number(control.rendimientoTeorico || 0), Number(control.porcionesVendidas || 0), 1)
         : Number(rendimientoRealRaw);
-      if (Number.isNaN(rendimientoReal) || rendimientoReal <= 0) {
+      if (!Number.isFinite(rendimientoReal) || rendimientoReal <= 0) {
         return res.status(400).json({ error: config.invalidYieldMessage });
       }
       if (rendimientoReal < Number(control.porcionesVendidas || 0)) {
@@ -268,20 +278,21 @@ function createControlHandlers({
       control.rendimientoReal = rendimientoReal;
       control.mermaReal = Math.max(Number(control.rendimientoTeorico || 0) - rendimientoReal, 0);
       control.costoPorcionFinal = rendimientoReal > 0 ? Number(control.costoAperturaTotal || 0) / rendimientoReal : 0;
+      if (!Number.isFinite(control.costoPorcionFinal)) return res.status(400).json({ error: config.invalidYieldMessage });
       control.costoEstado = "final";
 
-      const affectedSales = applyFinalCostToSalesForControl(kind, control);
       const inventoryResult = applyCloseInventoryMerma(kind, config, control);
       if (inventoryResult.error) {
         return res.status(400).json({ error: inventoryResult.error });
       }
 
+      const affectedSales = applyFinalCostToSalesForControl(kind, control);
       await commitBatch([
         { type: "set", collection: config.collection, id: control.id, data: control },
         ...(inventoryResult.affectedProduct ? [
           { type: "set", collection: collections.productos, id: inventoryResult.affectedProduct.id, data: inventoryResult.affectedProduct }
         ] : []),
-        ...inventoryResult.cleanupResult.removedMovements.map(movement => ({ type: "delete", collection: collections.inventoryMovements, id: movement.id })),
+        ...(inventoryResult.operations || []),
         ...(inventoryResult.movement ? [
           { type: "set", collection: collections.inventoryMovements, id: inventoryResult.movement.id, data: inventoryResult.movement }
         ] : []),
@@ -303,11 +314,6 @@ function createControlHandlers({
         ...getBaldesControl().map(bucket => ({ type: "set", collection: collections.baldesControl, id: bucket.id, data: bucket })),
         ...getToppingControls().map(control => ({ type: "set", collection: collections.toppingControls, id: control.id, data: control })),
         ...getSauceControls().map(control => ({ type: "set", collection: collections.sauceControls, id: control.id, data: control })),
-        ...getProductos().map(producto => ({ type: "set", collection: collections.productos, id: producto.id, data: producto })),
-        ...bucketSummary.removedMovementIds.map(id => ({ type: "delete", collection: collections.inventoryMovements, id })),
-        ...toppingSummary.removedMovementIds.map(id => ({ type: "delete", collection: collections.inventoryMovements, id })),
-        ...sauceSummary.removedMovementIds.map(id => ({ type: "delete", collection: collections.inventoryMovements, id })),
-        ...getInventoryMovements().map(movement => ({ type: "set", collection: collections.inventoryMovements, id: movement.id, data: movement })),
         ...getVentas().map(venta => ({ type: "set", collection: collections.ventas, id: venta.id, data: venta }))
       ]);
 

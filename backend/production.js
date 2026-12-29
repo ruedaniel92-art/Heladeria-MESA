@@ -1,3 +1,5 @@
+const { planStockLayers } = require("./shared/stock-layers");
+
 function createProductionHandlers({
   app,
   asyncHandler,
@@ -6,62 +8,13 @@ function createProductionHandlers({
   commitBatch,
   createDocId,
   getCompras,
+  getVentas,
   getInventoryMovements,
   getProductos,
   getProductions,
   hydrateStore,
   setProductions
 }) {
-  function isCancelled(record) {
-    return String(record?.status || "").trim().toLowerCase() === "anulada";
-  }
-
-  function resolveIngredientUnitCost(productId) {
-    const normalizedProductId = String(productId || "").trim();
-    if (!normalizedProductId) {
-      return 0;
-    }
-
-    const latestPurchaseItem = (getCompras() || [])
-      .filter(compra => !isCancelled(compra))
-      .flatMap(compra => {
-        const purchaseDate = new Date(compra?.fecha || compra?.createdAt || 0).getTime();
-        const items = Array.isArray(compra?.items) ? compra.items : [];
-        return items
-          .filter(item => String(item?.id || "") === normalizedProductId)
-          .map(item => ({
-            date: Number.isNaN(purchaseDate) ? 0 : purchaseDate,
-            unitCost: Number(item?.costo)
-          }));
-      })
-      .filter(entry => !Number.isNaN(entry.unitCost) && entry.unitCost >= 0)
-      .sort((left, right) => right.date - left.date)[0] || null;
-
-    if (latestPurchaseItem) {
-      return Number(latestPurchaseItem.unitCost || 0);
-    }
-
-    const latestInventoryEntry = (getInventoryMovements() || [])
-      .filter(movement => String(movement?.productoId || "") === normalizedProductId)
-      .filter(movement => {
-        const direction = String(movement?.direccion || "").trim().toLowerCase();
-        const movementType = String(movement?.tipo || "").trim().toLowerCase();
-        return direction === "entrada" || movementType === "inventario-inicial";
-      })
-      .map(movement => ({
-        date: new Date(movement?.fecha || movement?.createdAt || 0).getTime(),
-        unitCost: Number(movement?.costoUnitario)
-      }))
-      .filter(entry => !Number.isNaN(entry.unitCost) && entry.unitCost >= 0)
-      .sort((left, right) => right.date - left.date)[0] || null;
-
-    if (latestInventoryEntry) {
-      return Number(latestInventoryEntry.unitCost || 0);
-    }
-
-    return 0;
-  }
-
   function buildStockOverridesForEdit(production) {
     const overrides = new Map();
     if (!production) {
@@ -79,6 +32,8 @@ function createProductionHandlers({
       overrides.set(String(ingredientProduct.id), currentStock + Number(ingredient?.quantity || 0));
     });
 
+    const target = getProductos().find(p => String(p.id) === String(production.targetProductId));
+    if (target) overrides.set(String(target.id), Number(target.stock) - Number(production.producedQuantity));
     return overrides;
   }
 
@@ -162,11 +117,11 @@ function createProductionHandlers({
       return { error: "Selecciona el producto final de la producción." };
     }
 
-    if (Number.isNaN(producedQuantity) || producedQuantity <= 0) {
+    if (!Number.isFinite(producedQuantity) || producedQuantity <= 0) {
       return { error: "La cantidad producida debe ser mayor a cero." };
     }
 
-    if (Number.isNaN(wasteQuantity) || wasteQuantity < 0) {
+    if (!Number.isFinite(wasteQuantity) || wasteQuantity < 0) {
       return { error: "La merma no es válida." };
     }
 
@@ -200,7 +155,7 @@ function createProductionHandlers({
       });
       const quantity = Number(item?.quantity);
 
-      if (!ingredientProduct || Number.isNaN(quantity) || quantity <= 0) {
+      if (!ingredientProduct || !Number.isFinite(quantity) || quantity <= 0) {
         return { error: "Cada ingrediente debe tener producto válido y cantidad mayor a cero." };
       }
 
@@ -216,16 +171,28 @@ function createProductionHandlers({
         return { error: `Stock insuficiente para ${ingredientProduct.nombre}. Disponible: ${effectiveStock}, requerido: ${quantity}.` };
       }
 
-      const unitCost = resolveIngredientUnitCost(ingredientProduct.id);
-      const totalCost = quantity * unitCost;
+      normalizedIngredients.push({ productId: ingredientProduct.id, productName: ingredientProduct.nombre, quantity });
+    }
 
-      normalizedIngredients.push({
-        productId: ingredientProduct.id,
-        productName: ingredientProduct.nombre,
-        quantity,
-        totalCost,
-        unitCost
-      });
+    const aggregatedConsumption = normalizedIngredients.reduce((accumulator, ingredient) => {
+      const key = String(ingredient.productId);
+      accumulator.set(key, (accumulator.get(key) || 0) + Number(ingredient.quantity || 0));
+      return accumulator;
+    }, new Map());
+    const invalidAggregatedConsumption = Array.from(aggregatedConsumption.entries()).find(([productId, totalQuantity]) => {
+      const ingredientProduct = findProductByIdOrName(productos, { id: productId });
+      const effectiveStock = stockOverrides && stockOverrides.has(String(productId))
+        ? Number(stockOverrides.get(String(productId)) || 0)
+        : Number(ingredientProduct?.stock || 0);
+      return !ingredientProduct || effectiveStock - Number(totalQuantity || 0) < -0.0001;
+    });
+    if (invalidAggregatedConsumption) {
+      const [productId, totalQuantity] = invalidAggregatedConsumption;
+      const ingredientProduct = findProductByIdOrName(productos, { id: productId });
+      const effectiveStock = stockOverrides && stockOverrides.has(String(productId))
+        ? Number(stockOverrides.get(String(productId)) || 0)
+        : Number(ingredientProduct?.stock || 0);
+      return { error: `Stock insuficiente para ${ingredientProduct?.nombre || "ingrediente"}. Disponible: ${effectiveStock}, requerido: ${Number(totalQuantity || 0)}.` };
     }
 
     const groupedIngredients = normalizedIngredients.reduce((accumulator, ingredient) => {
@@ -237,21 +204,32 @@ function createProductionHandlers({
       }
 
       existingIngredient.quantity += ingredient.quantity;
-      const hasTotalCost = ingredient.totalCost !== null || existingIngredient.totalCost !== null;
-      existingIngredient.totalCost = hasTotalCost
-        ? Number(existingIngredient.totalCost || 0) + Number(ingredient.totalCost || 0)
-        : null;
-      if (existingIngredient.totalCost !== null && existingIngredient.quantity > 0) {
-        existingIngredient.unitCost = existingIngredient.totalCost / existingIngredient.quantity;
-      }
       return accumulator;
     }, new Map());
 
     const ingredients = Array.from(groupedIngredients.values());
+    const layers = planStockLayers({
+      products: productos, movements: getInventoryMovements(), sales: getVentas(), purchases: getCompras(),
+      collection: collections.inventoryMovements, exclude: options.previous?.id
+    });
+    for (const previous of options.previous?.ingredients || []) layers.restore(previous.consumedLayers);
+    for (const ingredient of ingredients) {
+      const result = layers.take(ingredient.productId, ingredient.quantity);
+      if (!result) return { error: "No se puede determinar el costo disponible de " + ingredient.productName + ". Revisa sus entradas." };
+      ingredient.unitCost = result.unitCost;
+      ingredient.totalCost = result.totalCost;
+      ingredient.consumedLayers = result.consumedLayers;
+    }
     const totalCost = ingredients.reduce((sum, ingredient) => sum + Number(ingredient.totalCost || 0), 0);
-    const unitCost = producedQuantity > 0 ? totalCost / producedQuantity : 0;
+    const unitCost = totalCost / producedQuantity;
+    const targetBalance = stockOverrides?.get(String(targetProduct.id)) ?? Number(targetProduct.stock || 0);
+    if (!Number.isFinite(totalCost) || !Number.isFinite(unitCost) || !Number.isFinite(targetBalance + producedQuantity)
+      || ingredients.some(i => !Number.isFinite(i.unitCost) || !Number.isFinite(i.totalCost))) {
+      return { error: "Costo o saldo de produccion fuera de rango." };
+    }
 
     return {
+      layers,
       payload: {
         targetProduct,
         producedQuantity,
@@ -304,12 +282,15 @@ function createProductionHandlers({
 
   function canRevertProductionStock({ production, productosMap }) {
     const targetProduct = productosMap.get(String(production?.targetProductId || ""));
-    if (!targetProduct) {
-      return { ok: true };
+    if (!targetProduct || production.ingredients.some(i => !productosMap.has(String(i.productId)))) {
+      return { ok: false, error: "Faltan productos del historial de produccion." };
     }
     const currentStock = Number(targetProduct.stock || 0);
     const producedQuantity = Number(production.producedQuantity || 0);
-    if (currentStock < producedQuantity) {
+    const history = planStockLayers({ products: getProductos(), sales: getVentas(), purchases: getCompras(),
+      movements: getInventoryMovements(), collection: collections.inventoryMovements });
+    const output = history.balances(targetProduct.id).find(layer => layer.layerKey === String(production.outputMovementId));
+    if (!output || currentStock < producedQuantity || output.remainingQuantity < producedQuantity - 1e-7) {
       return {
         ok: false,
         error: `No se puede modificar o eliminar esta produccion porque ya se consumio parte de ${targetProduct.nombre}. Stock actual: ${currentStock}, requerido para revertir: ${producedQuantity}.`
@@ -427,6 +408,7 @@ function createProductionHandlers({
 
       await commitBatch([
         ...Array.from(productsMap.values()).map(producto => ({ type: "set", collection: collections.productos, id: producto.id, data: producto })),
+        ...parseResult.layers.operations(),
         ...movementOperations,
         { type: "set", collection: collections.productions, id: productionRecord.id, data: productionRecord }
       ]);
@@ -444,7 +426,7 @@ function createProductionHandlers({
 
       const productos = getProductos();
       const stockOverrides = buildStockOverridesForEdit(production);
-      const parseResult = parseProductionPayload(req.body, productos, { stockOverrides });
+      const parseResult = parseProductionPayload(req.body, productos, { stockOverrides, previous: production });
       if (parseResult.error) {
         return res.status(400).json({ error: parseResult.error });
       }
@@ -548,6 +530,7 @@ function createProductionHandlers({
 
       await commitBatch([
         ...Array.from(productsMap.values()).map(producto => ({ type: "set", collection: collections.productos, id: producto.id, data: producto })),
+        ...parseResult.layers.operations(),
         ...movementOperations,
         { type: "set", collection: collections.productions, id: production.id, data: production }
       ]);
@@ -576,6 +559,9 @@ function createProductionHandlers({
         production.outputMovementId
       ].filter(Boolean).map(value => String(value)));
 
+      const layers = planStockLayers({ products: productos, movements: inventoryMovements,
+        sales: getVentas(), purchases: getCompras(), collection: collections.inventoryMovements, exclude: production.id });
+      for (const ingredient of production.ingredients) layers.restore(ingredient.consumedLayers);
       revertProductionStock({ production, productosMap: productsMap });
 
       const keptMovements = inventoryMovements.filter(movement => !movementIdsToDelete.has(String(movement.id || "")));
@@ -587,6 +573,7 @@ function createProductionHandlers({
 
       await commitBatch([
         ...Array.from(productsMap.values()).map(producto => ({ type: "set", collection: collections.productos, id: producto.id, data: producto })),
+        ...layers.operations(),
         ...Array.from(movementIdsToDelete).map(movementId => ({ type: "delete", collection: collections.inventoryMovements, id: movementId })),
         { type: "delete", collection: collections.productions, id: production.id }
       ]);

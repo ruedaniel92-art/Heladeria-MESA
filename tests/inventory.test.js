@@ -251,6 +251,75 @@ module.exports = [
     }
   },
   {
+    name: "inventario inicial no se edita si dejaria stock negativo",
+    async run() {
+      const { app, restore } = loadApp();
+      try {
+        await withServer(app, async baseUrl => {
+          const token = await bootstrapAdmin(baseUrl);
+
+          const productResponse = await fetch(`${baseUrl}/productos`, {
+            method: "POST",
+            headers: jsonAuthHeaders(token),
+            body: JSON.stringify({
+              nombre: "Inventario inicial protegido",
+              tipo: "productos",
+              stockMin: 1,
+              precio: 5,
+              modoControl: "directo"
+            })
+          });
+          assert.equal(productResponse.status, 201);
+          const productId = (await productResponse.json()).producto.id;
+
+          const initialResponse = await fetch(`${baseUrl}/inventario/inicial`, {
+            method: "POST",
+            headers: jsonAuthHeaders(token),
+            body: JSON.stringify({ productId, quantity: 5, unitCost: 1 })
+          });
+          assert.equal(initialResponse.status, 201);
+          const initialMovement = (await initialResponse.json()).movement;
+
+          const saleResponse = await fetch(`${baseUrl}/ventas`, {
+            method: "POST",
+            headers: jsonAuthHeaders(token),
+            body: JSON.stringify({
+              cliente: "Cliente inventario protegido",
+              fecha: "2026-05-05",
+              paymentType: "contado",
+              paymentMethod: "efectivo",
+              cashReceived: 20,
+              items: [{ id: productId, cantidad: 4, precio: 5 }]
+            })
+          });
+          assert.equal(saleResponse.status, 201);
+
+          const editResponse = await fetch(`${baseUrl}/inventario/inicial/${encodeURIComponent(initialMovement.id)}`, {
+            method: "PATCH",
+            headers: jsonAuthHeaders(token),
+            body: JSON.stringify({
+              productId,
+              quantity: 3,
+              unitCost: 1
+            })
+          });
+          assert.equal(editResponse.status, 400);
+          const editResult = await editResponse.json();
+          assert.match(String(editResult.error || ""), /stock negativo/i);
+
+          const inventoryResponse = await fetch(`${baseUrl}/inventario`, {
+            headers: authHeaders(token)
+          });
+          assert.equal(inventoryResponse.status, 200);
+          const inventory = await inventoryResponse.json();
+          assert.equal(inventory.productos.find(item => String(item.id) === String(productId)).stock, 1);
+        });
+      } finally {
+        restore();
+      }
+    }
+  },
+  {
     name: "inventario inicial exige sabor cuando materia prima esta vinculada",
     async run() {
       const { app, restore } = loadApp();

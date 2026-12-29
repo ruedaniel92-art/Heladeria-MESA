@@ -1,3 +1,6 @@
+const { planStockLayers } = require("./shared/stock-layers");
+const { isCancelledRecord } = require("./shared/status");
+
 function createInventoryHandlers({
   app,
   asyncHandler,
@@ -17,7 +20,7 @@ function createInventoryHandlers({
   hydrateStore
 }) {
   function isCancelled(record) {
-    return String(record?.status || "").trim().toLowerCase() === "anulada";
+    return isCancelledRecord(record);
   }
 
   function getInitialMovementLink(movement) {
@@ -97,8 +100,13 @@ function createInventoryHandlers({
   function registerInventoryRoutes() {
     app.get("/inventario/movimientos", asyncHandler(async (req, res) => {
       await hydrateStore([collections.inventoryMovements], { forceRefresh: true });
+      const includeCanonical = ["1", "true"].includes(String(req.query?.includeCanonical || "").trim().toLowerCase());
       const sortedMovements = getInventoryMovements()
         .slice()
+        .filter(movement => includeCanonical || !(
+          movement?.isCanonical === true
+          && String(movement?.sourceType || "").trim().toLowerCase() === "compra"
+        ))
         .sort((a, b) => new Date(a.fecha || a.createdAt || 0) - new Date(b.fecha || b.createdAt || 0));
       res.json(sortedMovements);
     }));
@@ -117,10 +125,10 @@ function createInventoryHandlers({
       if (!productId) {
         return res.status(400).json({ error: "Selecciona un producto válido." });
       }
-      if (Number.isNaN(quantity) || quantity <= 0) {
+      if (!Number.isFinite(quantity) || quantity <= 0) {
         return res.status(400).json({ error: "La cantidad inicial debe ser mayor a cero." });
       }
-      if (Number.isNaN(unitCost) || unitCost < 0) {
+      if (!Number.isFinite(unitCost) || unitCost < 0 || !Number.isFinite(quantity * unitCost)) {
         return res.status(400).json({ error: "El costo unitario del inventario inicial no es válido." });
       }
       if (Number.isNaN(movementDate.getTime())) {
@@ -170,6 +178,7 @@ function createInventoryHandlers({
 
       const previousStock = Number(producto.stock || 0);
       const nextStock = previousStock + quantity;
+      if (!Number.isFinite(nextStock)) return res.status(400).json({ error: "Saldo inicial fuera de rango." });
       producto.stock = nextStock;
       const linkedName = selectedFlavor?.nombre || selectedTopping?.nombre || selectedSauce?.nombre || "";
       const linkedDetail = selectedFlavor
@@ -236,10 +245,10 @@ function createInventoryHandlers({
       if (!productId) {
         return res.status(400).json({ error: "Selecciona un producto valido." });
       }
-      if (Number.isNaN(quantity) || quantity <= 0) {
+      if (!Number.isFinite(quantity) || quantity <= 0) {
         return res.status(400).json({ error: "La cantidad inicial debe ser mayor a cero." });
       }
-      if (Number.isNaN(unitCost) || unitCost < 0) {
+      if (!Number.isFinite(unitCost) || unitCost < 0 || !Number.isFinite(quantity * unitCost)) {
         return res.status(400).json({ error: "El costo unitario del inventario inicial no es valido." });
       }
       if (Number.isNaN(movementDate.getTime())) {
@@ -291,11 +300,39 @@ function createInventoryHandlers({
       const previousQuantity = Number(movement.cantidad || 0);
       const previousProductStock = Number(previousProduct.stock || 0);
       const nextProductStock = Number(nextProduct.stock || 0);
+      const projectedPreviousProductStock = String(previousProduct.id) === String(nextProduct.id)
+        ? nextProductStock + (quantity - previousQuantity)
+        : previousProductStock - previousQuantity;
+      const projectedNextProductStock = String(previousProduct.id) === String(nextProduct.id)
+        ? projectedPreviousProductStock
+        : nextProductStock + quantity;
+      if (!Number.isFinite(projectedPreviousProductStock) || !Number.isFinite(projectedNextProductStock)) {
+        return res.status(400).json({ error: "Saldo de inventario fuera de rango." });
+      }
+      if (projectedPreviousProductStock < -0.0001 || projectedNextProductStock < -0.0001) {
+        return res.status(400).json({ error: "No se puede actualizar porque el inventario inicial dejarÃ­a stock negativo." });
+      }
+      const history = planStockLayers({ products: productos, movements: getInventoryMovements(),
+        sales: getVentas(), purchases: getCompras(), collection: collections.inventoryMovements });
+      const opening = history.balances(previousProduct.id).find(layer => layer.layerKey === String(movement.id));
+      if (!opening) return res.status(409).json({ error: "No se pudo conciliar la entrada inicial." });
+      const reconciled = history.operations();
+      if (opening) {
+        const consumed = previousQuantity - opening.remainingQuantity;
+        const linkChanged = String(movement.flavorId || "") !== String(selectedFlavor?.id || "")
+          || String(movement.toppingId || "") !== String(selectedTopping?.id || "")
+          || String(movement.sauceId || "") !== String(selectedSauce?.id || "");
+        if (consumed > 1e-7 && (linkChanged || previousProduct.id !== nextProduct.id || quantity < consumed - 1e-7)) {
+          return res.status(409).json({ error: "No se puede reasignar ni retirar inventario ya consumido." });
+        }
+        movement.remainingQuantity = Math.max(0, quantity - consumed);
+        movement.remainingValue = movement.remainingQuantity * unitCost;
+      }
       if (String(previousProduct.id) === String(nextProduct.id)) {
-        nextProduct.stock = nextProductStock + (quantity - previousQuantity);
+        nextProduct.stock = projectedNextProductStock;
       } else {
-        previousProduct.stock = previousProductStock - previousQuantity;
-        nextProduct.stock = nextProductStock + quantity;
+        previousProduct.stock = projectedPreviousProductStock;
+        nextProduct.stock = projectedNextProductStock;
       }
 
       const linkedName = selectedFlavor?.nombre || selectedTopping?.nombre || selectedSauce?.nombre || "";
@@ -333,6 +370,7 @@ function createInventoryHandlers({
       movement.updatedAt = new Date().toISOString();
 
       const batch = [
+        ...reconciled,
         { type: "set", collection: collections.productos, id: previousProduct.id, data: previousProduct },
         { type: "set", collection: collections.inventoryMovements, id: movement.id, data: movement }
       ];
@@ -400,10 +438,10 @@ function createInventoryHandlers({
       if (!["entrada", "salida"].includes(adjustmentType)) {
         return res.status(400).json({ error: "El tipo de ajuste debe ser entrada o salida." });
       }
-      if (Number.isNaN(quantity) || quantity <= 0) {
+      if (!Number.isFinite(quantity) || quantity <= 0) {
         return res.status(400).json({ error: "La cantidad del ajuste debe ser mayor a cero." });
       }
-      if (adjustmentType === "entrada" && (unitCost === null || Number.isNaN(unitCost) || unitCost < 0)) {
+      if (adjustmentType === "entrada" && (unitCost === null || !Number.isFinite(unitCost) || unitCost < 0 || !Number.isFinite(quantity * unitCost))) {
         return res.status(400).json({ error: "El costo unitario es obligatorio para ajustes de entrada." });
       }
       if (Number.isNaN(movementDate.getTime())) {
@@ -419,10 +457,17 @@ function createInventoryHandlers({
       const previousStock = Number(producto.stock || 0);
       const stockDelta = adjustmentType === "entrada" ? quantity : -quantity;
       const nextStock = previousStock + stockDelta;
+      if (!Number.isFinite(nextStock)) return res.status(400).json({ error: "Saldo ajustado fuera de rango." });
       if (nextStock < 0) {
         return res.status(400).json({ error: "El ajuste no puede dejar el stock en negativo." });
       }
 
+      const layers = planStockLayers({ products: productos, movements: getInventoryMovements(),
+        sales: getVentas(), purchases: getCompras(), collection: collections.inventoryMovements });
+      const usage = adjustmentType === "salida" ? layers.take(productId, quantity) : null;
+      if (adjustmentType === "salida" && !usage) {
+        return res.status(409).json({ error: "El saldo no coincide con las entradas del Kardex." });
+      }
       producto.stock = nextStock;
       const movement = buildInventoryMovement({
         producto,
@@ -438,8 +483,10 @@ function createInventoryHandlers({
         costoTotal: adjustmentType === "entrada" ? quantity * unitCost : null
       });
 
+      if (usage) movement.consumedLayers = usage.consumedLayers;
       getInventoryMovements().push(movement);
       await commitBatch([
+        ...layers.operations(),
         { type: "set", collection: collections.productos, id: producto.id, data: producto },
         { type: "set", collection: collections.inventoryMovements, id: movement.id, data: movement }
       ]);

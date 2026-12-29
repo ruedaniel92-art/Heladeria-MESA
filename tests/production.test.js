@@ -311,5 +311,76 @@ module.exports = [
         restore();
       }
     }
+  },
+  {
+    name: "produccion rechaza ingrediente duplicado que supera stock total",
+    async run() {
+      const { app, restore } = loadApp();
+      try {
+        await withServer(app, async baseUrl => {
+          const token = await bootstrapAdmin(baseUrl);
+
+          const createProduct = async payload => {
+            const response = await fetch(`${baseUrl}/productos`, {
+              method: "POST",
+              headers: jsonAuthHeaders(token),
+              body: JSON.stringify(payload)
+            });
+            assert.equal(response.status, 201);
+            return (await response.json()).producto;
+          };
+
+          const leche = await createProduct({
+            nombre: "Leche produccion duplicada",
+            tipo: "materia prima",
+            stockMin: 1,
+            medida: "lt",
+            rendimientoPorCompra: 1
+          });
+
+          const base = await createProduct({
+            nombre: "Base produccion duplicada",
+            tipo: "productos",
+            stockMin: 1,
+            precio: 30,
+            modoControl: "directo"
+          });
+
+          const initialResponse = await fetch(`${baseUrl}/inventario/inicial`, {
+            method: "POST",
+            headers: jsonAuthHeaders(token),
+            body: JSON.stringify({ productId: leche.id, quantity: 3, unitCost: 2 })
+          });
+          assert.equal(initialResponse.status, 201);
+
+          const createProductionResponse = await fetch(`${baseUrl}/produccion`, {
+            method: "POST",
+            headers: jsonAuthHeaders(token),
+            body: JSON.stringify({
+              targetProductId: base.id,
+              date: "2026-05-05",
+              producedQuantity: 1,
+              ingredients: [
+                { productId: leche.id, quantity: 2 },
+                { productId: leche.id, quantity: 2 }
+              ]
+            })
+          });
+
+          assert.equal(createProductionResponse.status, 400);
+          const errorPayload = await createProductionResponse.json();
+          assert.match(String(errorPayload.error || ""), /stock insuficiente/i);
+
+          const inventoryResponse = await fetch(`${baseUrl}/inventario`, {
+            headers: authHeaders(token)
+          });
+          assert.equal(inventoryResponse.status, 200);
+          const inventory = await inventoryResponse.json();
+          assert.equal(inventory.productos.find(item => String(item.id) === String(leche.id)).stock, 3);
+        });
+      } finally {
+        restore();
+      }
+    }
   }
 ];

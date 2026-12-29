@@ -1,3 +1,6 @@
+const { planStockLayers } = require("./stock-layers");
+const { isCancelledRecord } = require("./status");
+
 function createConsumableHelpers({
   collections,
   findProductoByIdOrName,
@@ -11,8 +14,7 @@ function createConsumableHelpers({
   getSabores,
   getToppingControls,
   getToppings,
-  getVentas,
-  setInventoryMovements
+  getVentas
 }) {
   function getActiveBucketForFlavor(flavorId) {
     return getBaldesControl().find(bucket => String(bucket.saborId) === String(flavorId) && bucket.estado === 'abierto');
@@ -27,237 +29,32 @@ function createConsumableHelpers({
   }
 
   function isCancelled(record) {
-    return String(record?.status || '').trim().toLowerCase() === 'anulada';
+    return isCancelledRecord(record);
   }
 
-  function getInitialLinkedMovementStock({ rawMaterialId, linkField, linkedId, linkedCount }) {
-    return getInventoryMovements().reduce((total, movement) => {
-      if (String(movement.tipo || '').trim().toLowerCase() !== 'inventario-inicial') {
-        return total;
-      }
-      if (String(movement.productoId || '') !== String(rawMaterialId)) {
-        return total;
-      }
-      const matchesLinkedTarget = String(movement[linkField] || '') === String(linkedId);
-      const isSingleLinkedTarget = !movement[linkField] && linkedCount === 1;
-      if (!matchesLinkedTarget && !isSingleLinkedTarget) {
-        return total;
-      }
-      return total + Number(movement.cantidad || 0);
-    }, 0);
+  function unassignedToSingleTarget(row, rawMaterialId) {
+    if (row.flavorId || row.toppingId || row.sauceId) return false;
+    return [...getSabores(), ...getToppings(), ...getSalsas()]
+      .filter(option => String(option.materiaPrimaId) === String(rawMaterialId)).length === 1;
   }
-  
-  function getFlavorPurchasedStock(flavorId) {
-    const normalizedFlavorId = String(flavorId || '').trim();
-    if (!normalizedFlavorId) {
-      return 0;
-    }
-  
-    const flavor = getSabores().find(item => String(item.id) === normalizedFlavorId);
-    if (!flavor) {
-      return 0;
-    }
-  
-    const linkedFlavors = getSabores().filter(item => String(item.materiaPrimaId || '') === String(flavor.materiaPrimaId));
-  
-    const purchasedStock = getCompras().filter(compra => !isCancelled(compra)).reduce((total, compra) => {
-      const items = Array.isArray(compra.items) ? compra.items : [];
-      return total + items.reduce((sum, item) => {
-        if (String(item.id || '') !== String(flavor.materiaPrimaId)) {
-          return sum;
-        }
-  
-        const matchesFlavor = String(item.flavorId || '') === normalizedFlavorId;
-        const isSingleFlavorRawMaterial = !item.flavorId && linkedFlavors.length === 1;
-        if (!matchesFlavor && !isSingleFlavorRawMaterial) {
-          return sum;
-        }
-  
-        const materiaPrima = getProductos().find(producto => String(producto.id) === String(item.id)) || findProductoByIdOrName({ id: item.id, nombre: item.nombre });
-        if (!materiaPrima) {
-          return sum;
-        }
-  
-        return sum + getMateriaPrimaStockIncrement(materiaPrima, Number(item.cantidad || 0));
-      }, 0);
-    }, 0);
 
-    return purchasedStock + getInitialLinkedMovementStock({
-      rawMaterialId: flavor.materiaPrimaId,
-      linkField: 'flavorId',
-      linkedId: normalizedFlavorId,
-      linkedCount: linkedFlavors.length
+  function availableLayers(kind, id) {
+    const config = getConsumableConfig(kind);
+    const entity = getConsumableEntity(kind, id);
+    if (!entity) return [];
+    const plan = planStockLayers({
+      products: getProductos(), movements: getInventoryMovements(), purchases: getCompras(), sales: getVentas(),
+      targets: [...getSabores(), ...getToppings(), ...getSalsas()], collection: collections.inventoryMovements
     });
+    return plan.balances(entity.materiaPrimaId, { field: config.purchaseLinkField, id: entity.id })
+      .filter(layer => layer.remainingQuantity > 1e-7);
   }
-  
-  function getFlavorConsumedStock(flavorId) {
-    const normalizedFlavorId = String(flavorId || '').trim();
-    if (!normalizedFlavorId) {
-      return 0;
-    }
-  
-    return getVentas().filter(venta => !isCancelled(venta)).reduce((total, venta) => {
-      const items = Array.isArray(venta.items) ? venta.items : [];
-      return total + items.reduce((sum, item) => {
-        const flavors = Array.isArray(item.sabores) ? item.sabores : [];
-        const ingredients = Array.isArray(item.ingredientes) ? item.ingredientes : [];
-        return sum + flavors.reduce((flavorSum, flavor) => {
-          return String(flavor.id || '') === normalizedFlavorId
-            ? flavorSum + Number(flavor.porciones || 0)
-            : flavorSum;
-        }, 0) + ingredients.reduce((ingredientSum, ingredient) => {
-          return String(ingredient.flavorId || '') === normalizedFlavorId
-            ? ingredientSum + Number(ingredient.cantidad || 0)
-            : ingredientSum;
-        }, 0);
-      }, 0);
-    }, 0);
-  }
-  
-  function getFlavorAvailableStock(flavorId) {
-    return Math.max(getFlavorPurchasedStock(flavorId) - getFlavorConsumedStock(flavorId), 0);
-  }
-  
-  function getToppingPurchasedStock(toppingId) {
-    const normalizedToppingId = String(toppingId || '').trim();
-    if (!normalizedToppingId) {
-      return 0;
-    }
-  
-    const topping = getToppings().find(item => String(item.id) === normalizedToppingId);
-    if (!topping) {
-      return 0;
-    }
-  
-    const linkedToppings = getToppings().filter(item => String(item.materiaPrimaId || '') === String(topping.materiaPrimaId));
-    const purchasedStock = getCompras().filter(compra => !isCancelled(compra)).reduce((total, compra) => {
-      const items = Array.isArray(compra.items) ? compra.items : [];
-      return total + items.reduce((sum, item) => {
-        if (String(item.id || '') !== String(topping.materiaPrimaId)) {
-          return sum;
-        }
-  
-        const matchesTopping = String(item.toppingId || '') === normalizedToppingId;
-        const isSingleToppingRawMaterial = !item.toppingId && linkedToppings.length === 1;
-        if (!matchesTopping && !isSingleToppingRawMaterial) {
-          return sum;
-        }
-  
-        const materiaPrima = getProductos().find(producto => String(producto.id) === String(item.id)) || findProductoByIdOrName({ id: item.id, nombre: item.nombre });
-        if (!materiaPrima) {
-          return sum;
-        }
-  
-        return sum + getMateriaPrimaStockIncrement(materiaPrima, Number(item.cantidad || 0));
-      }, 0);
-    }, 0);
 
-    return purchasedStock + getInitialLinkedMovementStock({
-      rawMaterialId: topping.materiaPrimaId,
-      linkField: 'toppingId',
-      linkedId: normalizedToppingId,
-      linkedCount: linkedToppings.length
-    });
-  }
-  
-  function getToppingConsumedStock(toppingId) {
-    const normalizedToppingId = String(toppingId || '').trim();
-    if (!normalizedToppingId) {
-      return 0;
-    }
-  
-    return getVentas().filter(venta => !isCancelled(venta)).reduce((total, venta) => {
-      const items = Array.isArray(venta.items) ? venta.items : [];
-      return total + items.reduce((sum, item) => {
-        const adicionales = Array.isArray(item.adicionales) ? item.adicionales : [];
-        const ingredientes = Array.isArray(item.ingredientes) ? item.ingredientes : [];
-        return sum + adicionales.reduce((addonsSum, adicional) => {
-          return String(adicional.id || '') === normalizedToppingId
-            ? addonsSum + Number(adicional.cantidad || 0)
-            : addonsSum;
-        }, 0) + ingredientes.reduce((ingredientsSum, ingredient) => {
-          return String(ingredient.toppingId || '') === normalizedToppingId
-            ? ingredientsSum + Number(ingredient.cantidad || 0)
-            : ingredientsSum;
-        }, 0);
-      }, 0);
-    }, 0);
-  }
-  
-  function getToppingAvailableStock(toppingId) {
-    return Math.max(getToppingPurchasedStock(toppingId) - getToppingConsumedStock(toppingId), 0);
-  }
-  
-  function getSaucePurchasedStock(sauceId) {
-    const normalizedSauceId = String(sauceId || '').trim();
-    if (!normalizedSauceId) {
-      return 0;
-    }
-  
-    const sauce = getSalsas().find(item => String(item.id) === normalizedSauceId);
-    if (!sauce) {
-      return 0;
-    }
-  
-    const linkedSauces = getSalsas().filter(item => String(item.materiaPrimaId || '') === String(sauce.materiaPrimaId));
-    const purchasedStock = getCompras().filter(compra => !isCancelled(compra)).reduce((total, compra) => {
-      const items = Array.isArray(compra.items) ? compra.items : [];
-      return total + items.reduce((sum, item) => {
-        if (String(item.id || '') !== String(sauce.materiaPrimaId)) {
-          return sum;
-        }
-  
-        const matchesSauce = String(item.sauceId || '') === normalizedSauceId;
-        const isSingleSauceRawMaterial = !item.sauceId && linkedSauces.length === 1;
-        if (!matchesSauce && !isSingleSauceRawMaterial) {
-          return sum;
-        }
-  
-        const materiaPrima = getProductos().find(producto => String(producto.id) === String(item.id)) || findProductoByIdOrName({ id: item.id, nombre: item.nombre });
-        if (!materiaPrima) {
-          return sum;
-        }
-  
-        return sum + getMateriaPrimaStockIncrement(materiaPrima, Number(item.cantidad || 0));
-      }, 0);
-    }, 0);
+  const available = (kind, id) => availableLayers(kind, id).reduce((sum, layer) => sum + layer.remainingQuantity, 0);
+  const getFlavorAvailableStock = id => available('bucket', id);
+  const getToppingAvailableStock = id => available('topping', id);
+  const getSauceAvailableStock = id => available('sauce', id);
 
-    return purchasedStock + getInitialLinkedMovementStock({
-      rawMaterialId: sauce.materiaPrimaId,
-      linkField: 'sauceId',
-      linkedId: normalizedSauceId,
-      linkedCount: linkedSauces.length
-    });
-  }
-  
-  function getSauceConsumedStock(sauceId) {
-    const normalizedSauceId = String(sauceId || '').trim();
-    if (!normalizedSauceId) {
-      return 0;
-    }
-  
-    return getVentas().filter(venta => !isCancelled(venta)).reduce((total, venta) => {
-      const items = Array.isArray(venta.items) ? venta.items : [];
-      return total + items.reduce((sum, item) => {
-        const adicionales = Array.isArray(item.adicionales) ? item.adicionales : [];
-        const ingredientes = Array.isArray(item.ingredientes) ? item.ingredientes : [];
-        return sum + adicionales.reduce((addonsSum, adicional) => {
-          return String(adicional.id || '') === normalizedSauceId
-            ? addonsSum + Number(adicional.cantidad || 0)
-            : addonsSum;
-        }, 0) + ingredientes.reduce((ingredientsSum, ingredient) => {
-          return String(ingredient.sauceId || '') === normalizedSauceId
-            ? ingredientsSum + Number(ingredient.cantidad || 0)
-            : ingredientsSum;
-        }, 0);
-      }, 0);
-    }, 0);
-  }
-  
-  function getSauceAvailableStock(sauceId) {
-    return Math.max(getSaucePurchasedStock(sauceId) - getSauceConsumedStock(sauceId), 0);
-  }
-  
   function sortRecordsByDate(records, dateField = 'fecha') {
     return records.slice().sort((left, right) => {
       const leftDate = new Date(left?.[dateField] || left?.createdAt || 0).getTime();
@@ -327,12 +124,6 @@ function createConsumableHelpers({
     return config.entityList.find(item => String(item.id) === String(entityId)) || null;
   }
   
-  function getConsumableEntitiesByRawMaterial(kind, rawMaterialId) {
-    const config = getConsumableConfig(kind);
-    if (!config) return [];
-    return config.entityList.filter(item => String(item[config.rawMaterialIdField] || '') === String(rawMaterialId || ''));
-  }
-  
   function buildConsumablePurchaseUnitLayers(kind, entityId) {
     const config = getConsumableConfig(kind);
     const entity = getConsumableEntity(kind, entityId);
@@ -345,12 +136,13 @@ function createConsumableHelpers({
       return [];
     }
   
-    const linkedEntities = getConsumableEntitiesByRawMaterial(kind, rawMaterial.id);
     const theoreticalYieldPerUnit = getMateriaPrimaStockIncrement(rawMaterial, 1);
-    if (Number.isNaN(theoreticalYieldPerUnit) || theoreticalYieldPerUnit <= 0) {
+    if (!Number.isFinite(theoreticalYieldPerUnit) || theoreticalYieldPerUnit <= 0) {
       return [];
     }
   
+    // Only assigned units and the next one are ever queried for this entity.
+    const needed = 1 + config.controlList.filter(c => String(c[config.entityIdField]) === String(entity.id)).length;
     const layers = [];
     sortRecordsByDate(getCompras()).filter(compra => !isCancelled(compra)).forEach(compra => {
       const items = Array.isArray(compra.items) ? compra.items : [];
@@ -360,7 +152,7 @@ function createConsumableHelpers({
         }
   
         const linkedId = String(item[config.purchaseLinkField] || '').trim();
-        const matchesEntity = linkedId === String(entity.id) || (!linkedId && linkedEntities.length === 1);
+        const matchesEntity = linkedId === String(entity.id) || unassignedToSingleTarget(item, rawMaterial.id);
         if (!matchesEntity) {
           return;
         }
@@ -368,7 +160,7 @@ function createConsumableHelpers({
         let remainingUnits = Number(item.cantidad || 0);
         const unitCost = Number(item.costo || 0);
         let sequence = 1;
-        while (remainingUnits > 0.0000001) {
+        while (Number.isFinite(remainingUnits) && remainingUnits > 0.0000001 && sequence <= needed) {
           const consumedUnits = remainingUnits >= 1 ? 1 : remainingUnits;
           const totalCost = unitCost * consumedUnits;
           const theoreticalYield = theoreticalYieldPerUnit * consumedUnits;
@@ -399,7 +191,7 @@ function createConsumableHelpers({
       }
 
       const linkedId = String(movement[config.purchaseLinkField] || '').trim();
-      const matchesEntity = linkedId === String(entity.id) || (!linkedId && linkedEntities.length === 1);
+      const matchesEntity = linkedId === String(entity.id) || unassignedToSingleTarget(movement, rawMaterial.id);
       if (!matchesEntity) {
         return;
       }
@@ -407,7 +199,7 @@ function createConsumableHelpers({
       let remainingYield = Number(movement.cantidad || 0);
       const unitCost = Number(movement.costoUnitario || 0);
       let sequence = 1;
-      while (remainingYield > 0.0000001) {
+      while (Number.isFinite(remainingYield) && remainingYield > 0.0000001 && sequence <= needed) {
         const theoreticalYield = remainingYield >= theoreticalYieldPerUnit ? theoreticalYieldPerUnit : remainingYield;
         const purchasedUnits = theoreticalYield / theoreticalYieldPerUnit;
         const totalCost = unitCost * theoreticalYield;
@@ -451,16 +243,27 @@ function createConsumableHelpers({
   }
   
   function getNextConsumableLayer(kind, entityId) {
-    const config = getConsumableConfig(kind);
-    if (!config) {
-      return null;
-    }
-  
-    const controlsForEntity = config.controlList.filter(item => String(item[config.entityIdField] || '') === String(entityId || ''));
-    const layers = buildConsumablePurchaseUnitLayers(kind, entityId);
-    return layers[controlsForEntity.length] || null;
+    const entity = getConsumableEntity(kind, entityId);
+    const layer = availableLayers(kind, entityId)[0];
+    if (!layer || !entity) return null;
+    const raw = getProductos().find(p => String(p.id) === String(entity.materiaPrimaId));
+    const unitSize = getMateriaPrimaStockIncrement(raw, 1);
+    if (!Number.isFinite(unitSize) || unitSize <= 0) return null;
+    const partial = layer.remainingQuantity % unitSize;
+    const quantity = Math.min(layer.remainingQuantity, partial > 1e-7 ? partial : unitSize);
+    const purchase = getCompras().find(p => String(p.id) === String(layer.sourceId));
+    return {
+      key: layer.layerKey + ":" + layer.remainingQuantity,
+      compraId: purchase?.id || null,
+      documentoCompra: purchase?.documento || "Inventario inicial",
+      fechaCompra: layer.date,
+      purchasedUnits: quantity / unitSize,
+      costoTotal: layer.unitCost * quantity,
+      costoUnitarioTeorico: layer.unitCost,
+      rendimientoTeorico: quantity
+    };
   }
-  
+
   function applyConsumableCostSnapshot(control, layer) {
     if (!control || !layer) {
       return control;
@@ -524,86 +327,30 @@ function createConsumableHelpers({
     }
   
     const affectedSales = [];
-    getVentas().forEach(venta => {
-      let saleTouched = false;
-      const items = Array.isArray(venta.items) ? venta.items : [];
-      items.forEach(item => {
-        if (kind === 'bucket') {
-          const saboresItem = Array.isArray(item.sabores) ? item.sabores : [];
-          saboresItem.forEach(flavor => {
-            if (String(flavor[config.controlLinkField] || '') !== String(control.id)) {
-              return;
-            }
-            const costValues = getControlCostValues(control, true);
-            flavor.costoUnitarioFinal = costValues.unitCost;
-            flavor.costoTotalFinal = costValues.totalForQuantity(flavor.porciones);
-            if (flavor.costoUnitarioProvisional === undefined || flavor.costoUnitarioProvisional === null) {
-              const provisionalValues = getControlCostValues(control, false);
-              flavor.costoUnitarioProvisional = provisionalValues.unitCost;
-              flavor.costoTotalProvisional = provisionalValues.totalForQuantity(flavor.porciones);
-            }
-            flavor.costoEstado = 'final';
-            saleTouched = true;
-          });
-          const ingredientesItem = Array.isArray(item.ingredientes) ? item.ingredientes : [];
-          ingredientesItem.forEach(ingredient => {
-            if (String(ingredient[config.controlLinkField] || '') !== String(control.id)) {
-              return;
-            }
-            const costValues = getControlCostValues(control, true);
-            ingredient.costoUnitarioFinal = costValues.unitCost;
-            ingredient.costoTotalFinal = costValues.totalForQuantity(ingredient.cantidad);
-            if (ingredient.costoUnitarioProvisional === undefined || ingredient.costoUnitarioProvisional === null) {
-              const provisionalValues = getControlCostValues(control, false);
-              ingredient.costoUnitarioProvisional = provisionalValues.unitCost;
-              ingredient.costoTotalProvisional = provisionalValues.totalForQuantity(ingredient.cantidad);
-            }
-            ingredient.costoEstado = 'final';
-            saleTouched = true;
-          });
-          return;
+    const final = getControlCostValues(control, true);
+    const provisional = getControlCostValues(control, false);
+    for (const sale of getVentas()) {
+      if (isCancelled(sale)) continue;
+      let touched = false;
+      function apply(entry, quantity) {
+        if (String(entry[config.controlLinkField] || '') !== String(control.id)) return;
+        entry.costoUnitarioFinal = final.unitCost;
+        entry.costoTotalFinal = final.totalForQuantity(quantity);
+        if (entry.costoUnitarioProvisional == null) {
+          entry.costoUnitarioProvisional = provisional.unitCost;
+          entry.costoTotalProvisional = provisional.totalForQuantity(quantity);
         }
-  
-        const ingredientesItem = Array.isArray(item.ingredientes) ? item.ingredientes : [];
-        ingredientesItem.forEach(ingredient => {
-          if (String(ingredient[config.controlLinkField] || '') !== String(control.id)) {
-            return;
-          }
-          const costValues = getControlCostValues(control, true);
-          ingredient.costoUnitarioFinal = costValues.unitCost;
-          ingredient.costoTotalFinal = costValues.totalForQuantity(ingredient.cantidad);
-          if (ingredient.costoUnitarioProvisional === undefined || ingredient.costoUnitarioProvisional === null) {
-            const provisionalValues = getControlCostValues(control, false);
-            ingredient.costoUnitarioProvisional = provisionalValues.unitCost;
-            ingredient.costoTotalProvisional = provisionalValues.totalForQuantity(ingredient.cantidad);
-          }
-          ingredient.costoEstado = 'final';
-          saleTouched = true;
-        });
-
-        const addons = Array.isArray(item.adicionales) ? item.adicionales : [];
-        addons.forEach(addon => {
-          if (String(addon[config.controlLinkField] || '') !== String(control.id)) {
-            return;
-          }
-          const costValues = getControlCostValues(control, true);
-          addon.costoUnitarioFinal = costValues.unitCost;
-          addon.costoTotalFinal = costValues.totalForQuantity(addon.cantidad);
-          if (addon.costoUnitarioProvisional === undefined || addon.costoUnitarioProvisional === null) {
-            const provisionalValues = getControlCostValues(control, false);
-            addon.costoUnitarioProvisional = provisionalValues.unitCost;
-            addon.costoTotalProvisional = provisionalValues.totalForQuantity(addon.cantidad);
-          }
-          addon.costoEstado = 'final';
-          saleTouched = true;
-        });
-      });
-  
-      if (saleTouched) {
-        affectedSales.push(venta);
+        entry.costoEstado = 'final';
+        touched = true;
       }
-    });
-  
+      for (const item of sale.items || []) {
+        for (const f of item.sabores || []) apply(f, f.porciones);
+        for (const i of item.ingredientes || []) apply(i, i.cantidad);
+        for (const a of item.adicionales || []) apply(a, a.cantidad);
+        for (const c of item.componentes || []) apply(c, c.cantidadTotal ?? c.cantidad * item.cantidad);
+      }
+      if (touched) affectedSales.push(sale);
+    }
     return affectedSales;
   }
   
@@ -641,34 +388,6 @@ function createConsumableHelpers({
     });
   }
   
-  function removeConsumableCloseInventoryMovements(kind, control) {
-    const config = getConsumableConfig(kind);
-    if (!config || !control) {
-      return { removedMovements: [], affectedProduct: null, restoredQuantity: 0 };
-    }
-  
-    const existingMovements = findExistingConsumableCloseMovements(kind, control);
-    if (!existingMovements.length) {
-      return { removedMovements: [], affectedProduct: null, restoredQuantity: 0 };
-    }
-  
-    const producto = getProductos().find(item => String(item.id) === String(control[config.rawMaterialIdField] || ''));
-    const restoredQuantity = existingMovements.reduce((sum, movement) => sum + Math.max(Number(movement.cantidad || 0), 0), 0);
-  
-    if (producto && restoredQuantity > 0) {
-      producto.stock = Number(producto.stock || 0) + restoredQuantity;
-    }
-  
-    const removedIds = new Set(existingMovements.map(movement => String(movement.id)));
-    setInventoryMovements(getInventoryMovements().filter(movement => !removedIds.has(String(movement.id))));
-  
-    return {
-      removedMovements: existingMovements,
-      affectedProduct: producto || null,
-      restoredQuantity
-    };
-  }
-  
   function repairConsumableControls(kind) {
     const config = getConsumableConfig(kind);
     if (!config) {
@@ -676,46 +395,25 @@ function createConsumableHelpers({
     }
   
     let repairedControls = 0;
-    let removedMovements = 0;
     const affectedSaleIds = new Set();
-    const affectedProductIds = new Set();
-    const removedMovementIds = new Set();
-  
-    sortRecordsByDate(config.controlList, 'fechaApertura').forEach(control => {
+    // A cost repair must preserve physical waste, its lot allocations and the measured yield.
+    for (const control of config.controlList) {
       ensureConsumableControlSnapshot(kind, control);
-      if (String(control.estado || '') !== 'cerrado') {
-        return;
-      }
-  
-      const soldPortions = Number(control.porcionesVendidas || 0);
-      const theoreticalYield = Number(control.rendimientoTeorico || 0);
-      const rendimientoReal = Math.max(soldPortions, 0);
-      const mermaReal = Math.max(theoreticalYield - rendimientoReal, 0);
-  
-      control.rendimientoReal = rendimientoReal;
-      control.mermaReal = mermaReal;
-      control.costoPorcionFinal = rendimientoReal > 0 ? Number(control.costoAperturaTotal || 0) / rendimientoReal : 0;
+      if (control.estado !== 'cerrado') continue;
+      const waste = findExistingConsumableCloseMovements(kind, control)
+        .reduce((sum, m) => sum + Number(m.cantidad || 0), 0);
+      control.mermaReal = waste;
+      const measured = Number(control.rendimientoReal);
+      const quantity = measured > 0 ? measured
+        : Math.max(Number(control.porcionesVendidas || 0), Number(control.rendimientoTeorico || 0) - waste);
+      control.rendimientoReal = quantity;
+      control.costoPorcionFinal = quantity > 0 ? Number(control.costoAperturaTotal || 0) / quantity : 0;
       control.costoEstado = 'final';
       repairedControls += 1;
-  
-      const affectedSales = applyFinalCostToSalesForControl(kind, control);
-      affectedSales.forEach(venta => affectedSaleIds.add(String(venta.id)));
-  
-      const cleanupResult = removeConsumableCloseInventoryMovements(kind, control);
-      if (cleanupResult.affectedProduct) {
-        affectedProductIds.add(String(cleanupResult.affectedProduct.id));
-      }
-      removedMovements += cleanupResult.removedMovements.length;
-      cleanupResult.removedMovements.forEach(movement => removedMovementIds.add(String(movement.id)));
-    });
-  
-    return {
-      repairedControls,
-      removedMovements,
-      removedMovementIds: Array.from(removedMovementIds),
-      updatedSales: affectedSaleIds.size,
-      updatedProducts: affectedProductIds.size
-    };
+      for (const sale of applyFinalCostToSalesForControl(kind, control)) affectedSaleIds.add(sale.id);
+    }
+    return { repairedControls, removedMovements: 0, removedMovementIds: [],
+      updatedSales: affectedSaleIds.size, updatedProducts: 0 };
   }
 
   return {
@@ -730,7 +428,6 @@ function createConsumableHelpers({
     getNextConsumableLayer,
     getSauceAvailableStock,
     getToppingAvailableStock,
-    removeConsumableCloseInventoryMovements,
     repairConsumableControls
   };
 }

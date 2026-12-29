@@ -11,6 +11,32 @@ const {
 
 module.exports = [
   {
+    name: "una entrada de topping no se comparte con un sabor de la misma materia prima",
+    run() {
+      const { createConsumableHelpers } = require("../backend/shared/consumables");
+      const helper = createConsumableHelpers({ collections: {}, getVentas: () => [], getCompras: () => [],
+        getSabores: () => [{ id: "f", materiaPrimaId: "a" }], getToppings: () => [{ id: "t", materiaPrimaId: "a" }],
+        getSalsas: () => [], getBaldesControl: () => [], getToppingControls: () => [],
+        getProductos: () => [{ id: "a", stock: 20 }],
+        getInventoryMovements: () => [{ id: "opening", direccion: "entrada", tipo: "inventario-inicial", productoId: "a", toppingId: "t", cantidad: 20 }] });
+      assert.equal(helper.getFlavorAvailableStock("f"), 0);
+      assert.equal(helper.getToppingAvailableStock("t"), 20);
+    }
+  },
+  {
+    name: "el cierre de balde actualiza costos de adicionales y componentes personalizados",
+    run() {
+      const { createConsumableHelpers } = require("../backend/shared/consumables");
+      const component = { baldeControlId: "b", cantidadTotal: 4 };
+      const addon = { baldeControlId: "b", cantidad: 1 };
+      const sale = { items: [{ componentes: [component], adicionales: [addon] }] };
+      const helper = createConsumableHelpers({ getVentas: () => [sale], getSabores: () => [], getBaldesControl: () => [], collections: {} });
+      helper.applyFinalCostToSalesForControl("bucket", { id: "b", costoPorcionFinal: 5 });
+      assert.equal(component.costoTotalFinal, 20);
+      assert.equal(addon.costoTotalFinal, 5);
+    }
+  },
+  {
     name: "control de balde abre con compra disponible tras la extraccion",
     async run() {
       const { app, restore } = loadApp();
@@ -306,6 +332,13 @@ module.exports = [
           assert.equal(closeMovement.tipo, "cierre-control");
           assert.equal(closeMovement.direccion, "salida");
           assert.equal(closeMovement.cantidad, 58);
+          const repair = await fetch(baseUrl + "/controles/reparar-historico", { method: "POST", headers: jsonAuthHeaders(token) });
+          assert.equal(repair.status, 200);
+          const after = await (await fetch(baseUrl + "/inventario/movimientos?includeCanonical=true", { headers: authHeaders(token) })).json();
+          const remaining = after.filter(m => m.productoId === rawProduct.id && m.direccion === "entrada")
+            .reduce((sum, m) => sum + (m.remainingQuantity ?? m.cantidad), 0);
+          assert.equal(remaining, 1140);
+          assert.equal(after.find(m => m.id === closeMovement.id).cantidad, 58);
         });
       } finally {
         restore();
