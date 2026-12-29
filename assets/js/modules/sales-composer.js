@@ -3,6 +3,15 @@ import {
   calculateSaleComponentsTotal,
 } from '../core/sales-calculations.js';
 
+// Disabled invoice fields bypass native form validation, so check the values on submit too.
+export function validInvoiceAmounts(row, kind) {
+  const quantity = row.querySelector('.' + kind + '-quantity')?.valueAsNumber;
+  const price = row.querySelector('.' + kind + '-price')?.valueAsNumber;
+  return Number.isSafeInteger(quantity) && quantity > 0
+    && Number.isFinite(price) && price >= 0 && Number(price.toFixed(2)) === price
+    && Number.isSafeInteger(Math.round(price * 100) * quantity);
+}
+
 export function createSalesComposerModule(context) {
   const {
     state,
@@ -228,7 +237,7 @@ export function createSalesComposerModule(context) {
       return { isEmpty: true, isValid: true, addon: null };
     }
 
-    const isValid = Boolean(name) && Number.isInteger(quantity) && quantity > 0 && !Number.isNaN(price) && price >= 0;
+    const isValid = Boolean(name) && Number.isSafeInteger(quantity) && quantity > 0 && Number.isFinite(price) && price >= 0 && Number(price.toFixed(2)) === price;
     const hasActiveControlForMatchedAddon = matchedTopping
       ? Boolean(getActiveToppingControlForToppingId(matchedTopping.id))
       : matchedSauce
@@ -288,7 +297,7 @@ export function createSalesComposerModule(context) {
       return { isEmpty: true, isValid: true, addon: null, item: null };
     }
 
-    const isValid = Boolean(name) && Number.isInteger(quantity) && quantity > 0 && !Number.isNaN(price) && price >= 0;
+    const isValid = Boolean(name) && validInvoiceAmounts(row, 'sale');
     const catalogItem = findSaleExtraCatalogItem(name);
     const catalogRawMaterial = catalogItem?.kind === 'materia-prima' ? findProductById(catalogItem.id) : null;
     if (catalogRawMaterial && isValid) {
@@ -437,6 +446,22 @@ export function createSalesComposerModule(context) {
 
   function getSaleLineAddons(row) {
     return getSaleLineAddonState(row).addons;
+  }
+
+  function validateCustomizationRows(row) {
+    const invalid = Array.from(row.querySelectorAll('.sale-component-row, .sale-flavor-row')).some(entry => {
+      const component = entry.classList.contains('sale-component-row');
+      const select = entry.querySelector(component ? '.sale-component-select' : '.sale-flavor-select');
+      const quantity = Number(entry.querySelector(component ? '.sale-component-amount' : '.sale-flavor-amount')?.value);
+      const price = Number(entry.querySelector('.sale-component-price')?.value || 0);
+      return !select?.value || !Number.isFinite(quantity) || quantity <= 0
+        || (component ? !select.selectedOptions[0]?.dataset.name || !Number.isFinite(price) || price < 0 : !Number.isInteger(quantity));
+    });
+    if (invalid && saleStatus) {
+      saleStatus.className = 'status error';
+      saleStatus.textContent = 'Completa el componente o sabor y su cantidad, o elimina la fila incompleta.';
+    }
+    return !invalid;
   }
 
   function getSaleLineComponents(row) {
@@ -955,10 +980,10 @@ export function createSalesComposerModule(context) {
         </div>
       </div>
       <div class="field">
-        <input type="number" class="sale-quantity" min="1" step="1" placeholder="Ej. 1" value="${addon.cantidad ?? ''}" required />
+        <input type="number" class="sale-quantity" min="1" step="1" placeholder="Ej. 1" value="${escapeHtml(String(addon.cantidad ?? ''))}" required />
       </div>
       <div class="field">
-        <input type="number" class="sale-price" min="0" step="0.01" placeholder="Ej. 25" value="${addon.precio ?? ''}" required />
+        <input type="number" class="sale-price" min="0" step="0.01" placeholder="Ej. 25" value="${escapeHtml(String(addon.precio ?? ''))}" required />
       </div>
       <div class="field">
         <div class="purchase-line-total">C$0,00</div>
@@ -979,7 +1004,7 @@ export function createSalesComposerModule(context) {
     const removeButton = row.querySelector('.remove-sale-line');
     initializeSearchableProductPickers(row);
 
-    function syncExtraCatalogSelection() {
+    function syncExtraCatalogSelection(initial = false) {
       const catalogItem = findSaleExtraCatalogItem(sourceInput.value);
       if (!catalogItem) {
         row.dataset.extraCatalogName = '';
@@ -994,7 +1019,8 @@ export function createSalesComposerModule(context) {
       const previousAutoPrice = row.dataset.extraAutoPrice || '';
       const currentPriceValue = String(priceInput.value || '').trim();
       const nextAutoPrice = Number(catalogItem.price || 0) ? Number(catalogItem.price).toFixed(2) : '';
-      const shouldReplacePrice = !currentPriceValue || currentPriceValue === previousAutoPrice || previousCatalogName !== catalogItem.value;
+      const shouldReplacePrice = !currentPriceValue
+        || (!initial && (currentPriceValue === previousAutoPrice || previousCatalogName !== catalogItem.value));
 
       row.dataset.extraCatalogName = catalogItem.value;
       row.dataset.extraAutoPrice = nextAutoPrice;
@@ -1014,7 +1040,7 @@ export function createSalesComposerModule(context) {
       setActiveSaleRow(row);
     });
 
-    sourceInput.addEventListener('change', syncExtraCatalogSelection);
+    sourceInput.addEventListener('change', () => syncExtraCatalogSelection());
     linkedTargetSelect.addEventListener('change', () => {
       updateSaleRowTotal(row);
       renderSaleInfo();
@@ -1059,7 +1085,7 @@ export function createSalesComposerModule(context) {
     saleLines.appendChild(row);
     setActiveSaleRow(row);
     setSaleRowEditing(row, startEditing);
-    syncExtraCatalogSelection();
+    syncExtraCatalogSelection(true);
     updateSaleRowTotal(row);
     renderSaleInfo();
     return row;
@@ -1076,10 +1102,10 @@ export function createSalesComposerModule(context) {
         </select>
       </div>
       <div class="field">
-        <input type="number" class="sale-quantity" min="1" step="1" placeholder="Ej. 2" value="${initialQuantity}" required />
+        <input type="number" class="sale-quantity" min="1" step="1" placeholder="Ej. 2" value="${escapeHtml(String(initialQuantity))}" required />
       </div>
       <div class="field">
-        <input type="number" class="sale-price" min="0" step="0.01" placeholder="Ej. 120" value="${initialPrice}" required />
+        <input type="number" class="sale-price" min="0" step="0.01" placeholder="Ej. 120" value="${escapeHtml(String(initialPrice))}" required />
       </div>
       <div class="field">
         <div class="purchase-line-total">C$0,00</div>
@@ -1171,6 +1197,7 @@ export function createSalesComposerModule(context) {
       setActiveSaleRow(row);
       const selectedProduct = findProductById(select.value);
       row.dataset.flavorEditorOpen = productUsesFreeComponents(selectedProduct) ? 'true' : 'false';
+      row.querySelector('.sale-component-rows').innerHTML = '';
       row.querySelector('.sale-flavor-rows').innerHTML = '';
       row.querySelectorAll('.sale-addon-rows').forEach(container => {
         container.innerHTML = '';
@@ -1228,15 +1255,14 @@ export function createSalesComposerModule(context) {
     toggleButton.addEventListener('click', () => {
       const isEditing = row.classList.contains('is-editing');
       if (isEditing) {
-        const quantityValue = Number(row.querySelector('.sale-quantity').value);
-        const priceValue = Number(row.querySelector('.sale-price').value);
         const producto = findProductById(select.value);
+        if (!validateCustomizationRows(row)) return;
         const selectedComponents = getSaleLineComponents(row);
         const selectedFlavors = getSaleLineSelectedFlavors(row);
         const addonState = getSaleLineAddonState(row);
         const expectedScoops = getExpectedScoopsForLine(row);
         const assignedScoops = selectedFlavors.reduce((sum, flavor) => sum + Number(flavor.porciones || 0), 0);
-        if (!select.value || quantityValue <= 0 || Number.isNaN(priceValue)) {
+        if (!select.value || !validInvoiceAmounts(row, 'sale')) {
           if (saleStatus) {
             saleStatus.className = 'status error';
             saleStatus.textContent = 'Completa producto, cantidad y precio antes de guardar la fila.';
@@ -1341,7 +1367,7 @@ export function createSalesComposerModule(context) {
     const shouldShowReference = !isMixed && requiresPaymentReference(saleCashMethodInput.value);
     saleCashReferenceRow.classList.toggle('field-hidden', !shouldShowReference);
     saleCashMixedRow?.classList.toggle('field-hidden', !isMixed);
-    saleCashReferenceInput.required = shouldShowReference;
+    saleCashReferenceInput.required = salePaymentTypeInput.value === 'contado' && shouldShowReference;
     if (!shouldShowReference) {
       saleCashReferenceInput.value = '';
     }
@@ -1404,28 +1430,8 @@ export function createSalesComposerModule(context) {
     addSaleLineButton.addEventListener('click', () => {
       const editingRow = Array.from(saleLines.querySelectorAll('.purchase-row')).find(row => row.classList.contains('is-editing'));
       if (editingRow) {
-        if (isSaleExtraLineRow(editingRow)) {
-          const parsedExtra = parseSaleExtraLine(editingRow);
-          if (!parsedExtra.addon && !parsedExtra.item) {
-            if (saleStatus) {
-              saleStatus.className = 'status error';
-              saleStatus.textContent = 'Completa el extra actual antes de agregar otro producto.';
-            }
-            return;
-          }
-        } else {
-          const select = editingRow.querySelector('.sale-product-source');
-          const quantityValue = Number(editingRow.querySelector('.sale-quantity').value);
-          const priceValue = Number(editingRow.querySelector('.sale-price').value);
-          if (!select.value || quantityValue <= 0 || Number.isNaN(priceValue)) {
-            if (saleStatus) {
-              saleStatus.className = 'status error';
-              saleStatus.textContent = 'Completa la fila actual antes de agregar otro producto.';
-            }
-            return;
-          }
-        }
-        setSaleRowEditing(editingRow, false);
+        editingRow.querySelector('.toggle-sale-line').click();
+        if (editingRow.classList.contains('is-editing')) return;
       }
       addSaleLine();
     });
@@ -1486,6 +1492,7 @@ export function createSalesComposerModule(context) {
   return {
     getSaleLineSelectedFlavors,
     getSaleLineComponents,
+    validateCustomizationRows,
     isSaleExtraLineRow,
     isSaleProductLineRow,
     parseSaleExtraLine,
