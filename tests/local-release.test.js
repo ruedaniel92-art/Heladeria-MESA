@@ -95,6 +95,31 @@ module.exports = [
     }
   }),
 
+  scenario("cuentas pendientes y pagos limitados no exponen el registro general", async ({ base, admin, product, request }) => {
+    const id = await product({ nombre: "Cono", tipo: "productos", precio: 10, modoControl: "directo" });
+    const credit = { fecha: "2026-05-01", dueDate: "2026-05-15", paymentType: "credito", paymentMethod: "efectivo" };
+    await request("/compras", { ...credit, proveedor: "Prueba", documento: "FC-1", items: [{ id, cantidad: 3, costo: 4 }] });
+    await request("/ventas", { ...credit, cliente: "Prueba", documento: "FV-1", items: [{ id, cantidad: 1, precio: 10 }] });
+    await request("/ventas", { fecha: credit.fecha, cliente: "Contado", paymentType: "contado", paymentMethod: "efectivo",
+      cashReceived: 10, documento: "FV-2", items: [{ id, cantidad: 1, precio: 10 }] });
+    await request("/pagos-categorias", { nombre: "General" });
+    for (const [module, tab, route, balance] of [["compras", "payables", "por-pagar", 12], ["ventas", "receivables", "por-cobrar", 10],
+      ["pagos", "pending", "pendientes", 0], ["pagos", "new", "opciones", 0]]) {
+      const username = module + tab;
+      await createUser(base, admin, { username, permissions: { [module]: true }, tabPermissions: { [module]: { [tab]: true } } });
+      const token = await loginUser(base, username);
+      const records = await request("/" + module + "/" + route, undefined, { token });
+      if (balance) {
+        assert.deepEqual(records.map(row => row.balanceDue), [balance]);
+        assert.equal(records[0].items, undefined);
+        assert.equal(records[0].paymentOperations, undefined);
+      } else if (tab === "new") assert.equal(records[0].nombre, "General");
+      else assert.deepEqual(records, []);
+      await request("/" + module, undefined, { token, status: 403 });
+      await request(module === "ventas" ? "/compras/por-pagar" : "/ventas/por-cobrar", undefined, { token, status: 403 });
+    }
+  }),
+
   scenario("caja puede vender sin consultar costos, historiales ni administrar controles", async ({ base, admin, product, request }) => {
     const id = await product({ nombre: "Cono", tipo: "productos", precio: 10, modoControl: "directo" });
     await request("/inventario/inicial", { productId: id, quantity: 2, unitCost: 4 });

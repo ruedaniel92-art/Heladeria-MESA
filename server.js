@@ -699,6 +699,31 @@ const readStockCatalog = asyncHandler(async (req, res) => {
 });
 app.get("/inventario/catalogo", requirePermission("inventario"), readStockCatalog);
 app.get("/compras/catalogo", requirePermission("compras", "new"), readStockCatalog);
+// The accounts tabs need open balances, not the full sales or purchases register.
+function openAccounts(records, normalize) {
+  return records.map(record => normalize({ ...record }))
+    .filter(record => record.balanceDue > 0)
+    .map(({ id, documento, document, fecha, dueDate, cliente, proveedor, status, totalAmount, totalPaid, balanceDue, paymentHistory }) =>
+      ({ id, documento: documento || document, fecha, dueDate, cliente, proveedor, status, totalAmount, totalPaid, balanceDue, paymentHistory, paymentType: "credito" }));
+}
+
+app.get("/ventas/por-cobrar", requirePermission("ventas", "receivables"), asyncHandler(async (req, res) => {
+  await hydrateStore([COLLECTIONS.ventas], { forceRefresh: true });
+  res.json(openAccounts(ventas, ensureSaleFinancialState));
+}));
+app.get("/compras/por-pagar", requirePermission("compras", "payables"), asyncHandler(async (req, res) => {
+  await hydrateStore([COLLECTIONS.compras], { forceRefresh: true });
+  res.json(openAccounts(compras, ensurePurchaseFinancialState));
+}));
+app.get("/pagos/pendientes", requirePermission("pagos", "pending"), asyncHandler(async (req, res) => {
+  await hydrateStore([COLLECTIONS.pagos], { forceRefresh: true });
+  res.json(pagos.filter(payment => payment.paymentMethod === "tarjeta-credito" && !payment.reimbursedAt));
+}));
+app.get("/pagos/opciones", requirePermission("pagos", "new"), asyncHandler(async (req, res) => {
+  await hydrateStore([COLLECTIONS.paymentCategories], { forceRefresh: true });
+  res.json(paymentCategories.map(({ id, nombre }) => ({ id, nombre })));
+}));
+
 const { registerFlavorCatalogRoutes } = createFlavorCatalogHandlers({
   app,
   asyncHandler,
