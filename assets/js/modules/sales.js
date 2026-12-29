@@ -185,10 +185,10 @@ export function createSalesModule(context) {
     const balanceDue = getSaleBalanceDue(sale);
     salePayableForm.reset();
     salePayableMethodInput.value = sale?.paymentMethod || 'efectivo';
-    salePayableDateInput.value = getLastRecordPayment(sale, totalAmount)?.date
-      ? getDateInputValue(getLastRecordPayment(sale, totalAmount).date, getTodayInputValue())
-      : getDateInputValue(sale?.fecha, getTodayInputValue());
-    salePayableReferenceInput.value = sale?.paymentReference || '';
+    const newPayment = isCreditSale(sale) && balanceDue > 0.0001;
+    salePayableDateInput.value = newPayment ? getTodayInputValue()
+      : getDateInputValue(getLastRecordPayment(sale, totalAmount)?.date || sale?.fecha, getTodayInputValue());
+    salePayableReferenceInput.value = newPayment ? '' : sale?.paymentReference || '';
     salePayableAmountInput.value = balanceDue > 0 ? balanceDue.toFixed(2) : totalAmount.toFixed(2);
     const paymentHistory = getNormalizedRecordPaymentHistory(sale, totalAmount);
     updateSalePayableReferenceVisibility();
@@ -285,6 +285,7 @@ export function createSalesModule(context) {
     const documentFilter = saleFilterDocumentInput.value.trim().toLowerCase();
     const customerFilter = saleFilterCustomerInput.value.trim().toLowerCase();
     const productFilter = saleFilterProductInput.value.trim().toLowerCase();
+    const byCode = productFilter && state.productos.find(p => p.barcode === productFilter.toUpperCase());
     const methodFilter = saleFilterMethodInput.value;
     const useDateRange = saleFilterDateModeInput.value === 'range';
     const startDate = useDateRange && saleFilterDateStartInput.value ? businessDate(saleFilterDateStartInput.value) : null;
@@ -302,13 +303,10 @@ export function createSalesModule(context) {
       const saleDate = businessDate(venta.fecha);
       const matchesStart = startDate ? saleDate >= startDate : true;
       const matchesEnd = endDate ? saleDate <= endDate : true;
-      const matchesProduct = productFilter
-        ? (
-          Array.isArray(venta.items)
-            ? venta.items.some(item => String(item.nombre || '').toLowerCase().includes(productFilter))
-            : String(venta.nombre || '').toLowerCase().includes(productFilter)
-        )
-        : true;
+      const matchesProduct = !productFilter || (Array.isArray(venta.items) ? venta.items : [venta]).some(item =>
+        byCode && item !== venta && item.id != null
+          ? String(item.id) === String(byCode.id)
+          : String(item.nombre || '').toLowerCase().includes(byCode ? byCode.nombre.toLowerCase() : productFilter));
       return matchesDocument && matchesCustomer && matchesMethod && matchesStart && matchesEnd && matchesProduct;
     }).sort(compareSalesByDocumentDescending);
   }
@@ -428,11 +426,11 @@ export function createSalesModule(context) {
   function renderSalePersonalizationDetail(personalizationText) {
     const normalizedText = String(personalizationText || '').trim();
     if (!normalizedText || normalizedText.toLowerCase() === 'sin personalizacion') {
-      return '<span class="sale-personalization-empty">Sin personalizacion</span>';
+      return '';
     }
     return `
       <details class="sale-personalization-details">
-        <summary>Ver personalizacion</summary>
+        <summary>Personalización</summary>
         <div class="sale-personalization-content">${escapeHtml(normalizedText)}</div>
       </details>
     `;
@@ -513,26 +511,20 @@ export function createSalesModule(context) {
       return;
     }
     saleRecords.innerHTML = `
-      <h4>Registro de ventas</h4>
-      <table class="history-table history-table-ventas-registro">
+      <table class="history-table history-table-ventas-registro" aria-label="Registro de ventas">
         <thead>
           <tr>
-            <th>Factura</th>
-            <th>Cliente</th>
-            <th>Fecha</th>
-            <th>Tipo de pago</th>
-            <th>Método</th>
-            <th>Referencia</th>
-            <th>Fecha pago</th>
-            <th class="col-producto">Producto</th>
-            <th class="col-personalizacion">Personalización</th>
-            <th>Cantidad</th>
-            <th>Precio</th>
-            <th>Total</th>
-            <th>Costo controlado</th>
-            <th>Utilidad controlada</th>
-            <th>Estado costo</th>
-            <th>Acción</th>
+            <th scope="col">Factura</th>
+            <th scope="col">Cliente</th>
+            <th scope="col">Producto</th>
+            <th scope="col">Cant.</th>
+            <th scope="col">Precio</th>
+            <th scope="col">Total</th>
+            <th scope="col">Pago</th>
+            <th scope="col">Recibo</th>
+            <th scope="col" aria-label="Costo controlado" title="Costo controlado">Costo</th>
+            <th scope="col" aria-label="Utilidad controlada" title="Utilidad controlada">Utilidad</th>
+            <th scope="col">Acciones</th>
           </tr>
         </thead>
         <tbody>
@@ -553,21 +545,16 @@ export function createSalesModule(context) {
               const costSummary = venta.daily && item.sabores?.length && items.filter(line => line.sabores?.length).length > 1 ? {} : getSaleItemTrackedCostSummary(item, venta);
               return `
                 <tr>
-                  <td><button type="button" class="invoice-link-btn" data-sale-id="${escapeHtml(String(venta.id || ''))}" title="Ver factura">${escapeHtml(venta.documento || '')}</button></td>
+                  <td><button type="button" class="invoice-link-btn" data-sale-id="${escapeHtml(String(venta.id || ''))}" title="Ver factura">${escapeHtml(venta.documento || '')}</button><small>${formatDate(venta.fecha)}</small>${venta.ajustesCierre?.length ? `<details class="sale-personalization-details"><summary>Cierre</summary><small>${venta.ajustesCierre.map(a => escapeHtml(a.motivo + (a.estimado ? " · reparto estimado" : ""))).join("<br>")}</small></details>` : ""}</td>
                   <td>${escapeHtml(venta.cliente || '')}</td>
-                  <td>${formatDate(venta.fecha)}</td>
-                  <td>${escapeHtml(getSalePaymentTypeLabel(venta))}</td>
-                  <td>${escapeHtml(describePayment(venta))}</td>
-                  <td>${referenceMarkup}</td>
-                  <td>${venta.paidAt ? formatDate(venta.paidAt) : '-'}</td>
-                  <td class="col-producto">${escapeHtml(item.nombre || '')}</td>
-                  <td class="col-personalizacion">${renderSalePersonalizationDetail(personalization)}</td>
-                  <td>${Number(item.cantidad || 0)}</td>
-                  <td>${formatCurrency(item.precio || 0)}</td>
-                  <td>${formatCurrency(total)}</td>
-                  <td>${costSummary.hasTrackedCost ? formatCurrency(costSummary.totalCost) : '-'}</td>
-                  <td>${costSummary.hasTrackedCost ? formatCurrency(costSummary.utility) : '-'}</td>
-                  <td>${costSummary.hasTrackedCost ? `<span class="status-chip ${String(costSummary.state || '').toLowerCase() === 'final' ? 'success' : 'pending'}">${escapeHtml(getCostStateLabel(costSummary.state))}</span>` : '-'}</td>
+                  <td class="sale-item-name">${escapeHtml(item.nombre || '')}${renderSalePersonalizationDetail(personalization)}</td>
+                  <td data-label="Cantidad">${Number(item.cantidad || 0)}</td>
+                  <td data-label="Precio">${formatCurrency(item.precio || 0)}</td>
+                  <td data-label="Total">${formatCurrency(total)}</td>
+                  <td>${escapeHtml(getSalePaymentTypeLabel(venta))}<small>${escapeHtml(describePayment(venta))}</small></td>
+                  <td>${referenceMarkup}<small>${venta.paidAt ? formatDate(venta.paidAt) : '-'}</small></td>
+                  <td data-label="Costo controlado">${costSummary.hasTrackedCost ? formatCurrency(costSummary.totalCost) : '-'}<small>${costSummary.hasTrackedCost ? `<span class="status-chip ${String(costSummary.state || '').toLowerCase() === 'final' ? 'success' : 'pending'}">${escapeHtml(getCostStateLabel(costSummary.state))}</span>` : ''}</small></td>
+                  <td data-label="Utilidad controlada">${costSummary.hasTrackedCost ? formatCurrency(costSummary.utility) : '-'}</td>
                   <td>
                     <div class="purchase-row-actions">
                       ${allowPaymentEditing ? `<button type="button" class="secondary-btn action-icon-btn registro-payment-btn" data-registro-sale-pay="${escapeHtml(String(venta.id || ''))}" title="${escapeHtml(actionLabel)}">${getActionIcon(actionLabel)}</button>` : ''}

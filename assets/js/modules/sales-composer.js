@@ -564,7 +564,7 @@ export function createSalesComposerModule(context) {
       <option value="">Seleccionar sabor</option>
       ${availableFlavors.map(sabor => {
         const activeBucket = getActiveBucketForFlavorId(sabor.id);
-        return `<option value="${escapeHtml(sabor.id)}" data-name="${escapeHtml(sabor.nombre)}" ${String(sabor.id) === String(selectedFlavorId) ? 'selected' : ''}>${escapeHtml(sabor.nombre)}${activeBucket ? ' · balde abierto' : ' · no disponible'}</option>`;
+        return `<option value="${escapeHtml(sabor.id)}" data-name="${escapeHtml(sabor.nombre)}" ${String(sabor.id) === String(selectedFlavorId) ? 'selected' : ''}>${escapeHtml(sabor.nombre)}${activeBucket?.estado === 'abierto' ? ' · balde abierto' : activeBucket ? ' · cierre de la jornada' : ' · no disponible'}</option>`;
       }).join('')}
     `;
   }
@@ -986,10 +986,10 @@ export function createSalesComposerModule(context) {
         </div>
       </div>
       <div class="field">
-        <input type="number" class="sale-quantity" min="1" step="1" placeholder="Ej. 1" value="${escapeHtml(String(addon.cantidad ?? ''))}" required />
+        <input type="number" class="sale-quantity" aria-label="Cantidad" min="1" step="1" placeholder="Ej. 1" value="${escapeHtml(String(addon.cantidad ?? ''))}" required />
       </div>
       <div class="field">
-        <input type="number" class="sale-price" min="0" step="0.01" placeholder="Ej. 25" value="${escapeHtml(String(addon.precio ?? ''))}" required />
+        <input type="number" class="sale-price" aria-label="Precio" min="0" step="0.01" placeholder="Ej. 25" value="${escapeHtml(String(addon.precio ?? ''))}" required />
       </div>
       <div class="field">
         <div class="purchase-line-total">C$0,00</div>
@@ -1403,7 +1403,7 @@ export function createSalesComposerModule(context) {
     const modalAddonsTotal = productRows.reduce((sum, row) => sum + calculateSaleAddonsTotal(getSaleLineAddons(row)), 0);
     const modalComponentsTotal = productRows.reduce((sum, row) => sum + calculateSaleRowComponentsTotal(row), 0);
     const extraLinesTotal = extraRows.reduce((sum, row) => sum + calculateSaleLineTotal(row), 0);
-    saleInfo.innerHTML = `<strong>${rows.length} lineas</strong> - Productos: ${productRows.length}${extraRows.length ? ` - Extras: ${extraRows.length}` : ''} - Total estimado: ${formattedTotal}${modalAddonsTotal || modalComponentsTotal || extraLinesTotal ? ` - Personalizaci\u00f3n: ${formatCurrency(modalAddonsTotal + modalComponentsTotal + extraLinesTotal)}` : ''}${expectedScoops ? ` - Pelotas asignadas: ${assignedScoops}/${expectedScoops}` : ''}`;
+    saleInfo.innerHTML = `<strong>${rows.length} ${rows.length === 1 ? "línea" : "líneas"}</strong> - Productos: ${productRows.length}${extraRows.length ? ` - Extras: ${extraRows.length}` : ''} - Total estimado: ${formattedTotal}${modalAddonsTotal || modalComponentsTotal || extraLinesTotal ? ` - Personalizaci\u00f3n: ${formatCurrency(modalAddonsTotal + modalComponentsTotal + extraLinesTotal)}` : ''}${expectedScoops ? ` - Pelotas asignadas: ${assignedScoops}/${expectedScoops}` : ''}`;
     saleTotal.textContent = formattedTotal;
     updateSaleCashReconciliation();
   }
@@ -1412,16 +1412,16 @@ export function createSalesComposerModule(context) {
     const paymentType = salePaymentTypeInput.value;
     saleDueDateField.classList.toggle('field-hidden', paymentType !== 'credito');
     if (paymentType === 'contado') {
-      const selectedMethod = saleCashMethodInput.value || 'sin metodo';
+      const selectedMethod = saleCashMethodInput.value;
       openSaleCajaButton.classList.remove('field-hidden');
       salePaymentSummary.textContent = selectedMethod === 'mixto'
-        ? 'Contado activo: mixto. Define el desglose en CAJA y pulsa Guardar.'
-        : `Contado activo: ${selectedMethod}. Abre CAJA para cuadre.`;
+        ? 'Abrí Caja para distribuir el cobro entre los medios de pago.'
+        : selectedMethod ? `Medio de pago · ${selectedMethod}. Revisá el cobro en Caja.` : 'Abrí Caja para elegir cómo se cobró la venta.';
     } else {
       openSaleCajaButton.classList.add('field-hidden');
       saleCajaFloat.classList.add('field-hidden');
       saleCajaBackdrop?.classList.add('field-hidden');
-      salePaymentSummary.textContent = 'Venta a credito: define fecha de vencimiento.';
+      salePaymentSummary.textContent = 'Indicá la fecha de vencimiento del crédito.';
     }
     updateSaleReferenceVisibility();
     updateSaleCashReconciliation();

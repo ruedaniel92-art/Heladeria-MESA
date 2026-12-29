@@ -194,10 +194,10 @@ export function createPurchasesModule(context) {
     const paymentHistory = getNormalizedRecordPaymentHistory(purchase, totalAmount);
     purchasePayableForm.reset();
     purchasePayableMethodInput.value = purchase?.paymentMethod || 'efectivo';
-    purchasePayableDateInput.value = getLastRecordPayment(purchase, totalAmount)?.date
-      ? getDateInputValue(getLastRecordPayment(purchase, totalAmount).date, getTodayInputValue())
-      : getDateInputValue(purchase?.fecha, getTodayInputValue());
-    purchasePayableReferenceInput.value = purchase?.paymentReference || '';
+    const newPayment = isCreditPurchase(purchase) && balanceDue > 0.0001;
+    purchasePayableDateInput.value = newPayment ? getTodayInputValue()
+      : getDateInputValue(getLastRecordPayment(purchase, totalAmount)?.date || purchase?.fecha, getTodayInputValue());
+    purchasePayableReferenceInput.value = newPayment ? '' : purchase?.paymentReference || '';
     purchasePayableAmountInput.value = balanceDue > 0 ? balanceDue.toFixed(2) : totalAmount.toFixed(2);
     updatePurchasePayableReferenceVisibility();
     const actionLabel = purchase ? getPurchasePaymentActionLabel(purchase) : 'Aplicar pago';
@@ -272,6 +272,7 @@ export function createPurchasesModule(context) {
     const documentFilter = filterDocumentInput.value.trim().toLowerCase();
     const supplierFilter = filterSupplierInput.value.trim().toLowerCase();
     const productFilter = filterProductInput.value.trim().toLowerCase();
+    const byCode = productFilter && state.productos.find(p => p.barcode === productFilter.toUpperCase());
     const methodFilter = filterMethodInput.value;
     const useDateRange = filterDateModeInput.value === 'range';
     const startDate = useDateRange && filterDateStartInput.value ? businessDate(filterDateStartInput.value) : null;
@@ -285,7 +286,10 @@ export function createPurchasesModule(context) {
       const purchaseDate = businessDate(compra.fecha);
       const matchesStart = startDate ? purchaseDate >= startDate : true;
       const matchesEnd = endDate ? purchaseDate <= endDate : true;
-      const matchesProduct = productFilter ? (Array.isArray(compra.items) ? compra.items.some(item => String(item.nombre || '').toLowerCase().includes(productFilter)) : String(compra.nombre || '').toLowerCase().includes(productFilter)) : true;
+      const matchesProduct = !productFilter || (Array.isArray(compra.items) ? compra.items : [compra]).some(item =>
+        byCode && item !== compra && item.id != null
+          ? String(item.id) === String(byCode.id)
+          : String(item.nombre || '').toLowerCase().includes(byCode ? byCode.nombre.toLowerCase() : productFilter));
       return matchesDocument && matchesSupplier && matchesMethod && matchesStart && matchesEnd && matchesProduct;
     }).sort(comparePurchasesByDateDescending);
   }

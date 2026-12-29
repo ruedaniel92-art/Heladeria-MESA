@@ -1,3 +1,4 @@
+import { submitSale } from './closures.js';
 const money = n => 'C$' + Number(n).toFixed(2);
 const cents = n => Math.round(Number(n) * 100);
 const today = () => new Intl.DateTimeFormat('sv-SE', { timeZone: 'America/Managua' }).format(new Date());
@@ -9,7 +10,7 @@ export function setupDailySales({ buildApiUrl, escapeHtml, refresh }) {
   const form = el('form');
   const submit = el('submit');
   const status = el('status');
-  let sheet, rows = [], requestId = 0, saving = false, reviewing = false;
+  let sheet, draft, rows = [], requestId = 0, saving = false, reviewing = false;
   const endpoint = buildApiUrl('/ventas/diaria');
 
   function renderRows(container, entries, extras = false) {
@@ -123,10 +124,14 @@ export function setupDailySales({ buildApiUrl, escapeHtml, refresh }) {
 
   async function load() {
     if (saving) return;
-    const retain = sheet && sheet.report.date === date.value;
-    const before = retain ? rows.filter(r => r.input.value !== String(r.entry.recorded || ''))
-      .map(r => ({ id: r.entry.key || r.entry.id, value: r.input.value, price: r.price?.value })) : [];
-    const payments = retain ? ['card','transfer','reference'].map(id => el(id).value) : null;
+    if (sheet && sheet.report.date === date.value) {
+      draft = {
+        date:date.value,
+        rows:rows.filter(r => r.input.value !== String(r.entry.recorded || '') || r.price?.value)
+          .map(r => ({ id:r.entry.key || r.entry.id, value:r.input.value, price:r.price?.value })),
+        payments:['card','transfer','reference'].map(id => el(id).value)
+      };
+    } else if (draft?.date !== date.value) draft = null;
     const current = ++requestId;
     sheet = null;
     rows = [];
@@ -140,26 +145,30 @@ export function setupDailySales({ buildApiUrl, escapeHtml, refresh }) {
       return;
     }
     try {
+      el('reload').disabled = true;
       const response = await fetch(endpoint + '?fecha=' + encodeURIComponent(date.value), { cache: 'no-store' });
       const result = await response.json();
       if (current !== requestId || !dialog.open) return;
       if (!response.ok) throw new Error(result.error);
       sheet = result;
       renderReport();
-      if (retain) {
+      if (draft) {
         for (const row of rows) {
-          const saved = before.find(item => item.id === (row.entry.key || row.entry.id));
+          const saved = draft.rows.find(item => item.id === (row.entry.key || row.entry.id));
           if (!saved) continue;
           row.input.value = saved.value;
           if (row.price) row.price.value = saved.price;
           if (row.entry.kind) el(row.entry.kind === 'sabor' ? 'flavors' : 'extras').open = true;
         }
-        ['card','transfer','reference'].forEach((id,i) => { el(id).value = payments[i]; });
+        ['card','transfer','reference'].forEach((id,i) => { el(id).value = draft.payments[i]; });
+        draft = null;
       }
       el('body').hidden = false;
       calculate();
     } catch (error) {
       if (current === requestId) status.textContent = error.message;
+    } finally {
+      if (current === requestId) el('reload').disabled = false;
     }
   }
 
@@ -195,8 +204,7 @@ export function setupDailySales({ buildApiUrl, escapeHtml, refresh }) {
     status.textContent = 'Guardando…';
     const current = requestId;
     try {
-      const response = await fetch(endpoint, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
-      const result = await response.json();
+      const { response, result } = await submitSale(endpoint, body);
       if (current !== requestId) return;
       if (!response.ok) throw new Error(result.error);
       sheet = null;
@@ -208,6 +216,8 @@ export function setupDailySales({ buildApiUrl, escapeHtml, refresh }) {
     } catch (error) {
       if (current === requestId) {
         review(false);
+        saving = false;
+        if (sheet) calculate();
         status.textContent = sheet ? error.message + ' Verificá el registro antes de reintentar.' : 'Venta guardada. Actualizá el registro.';
         status.classList.add('daily-invalid');
       }
@@ -231,6 +241,7 @@ export function setupDailySales({ buildApiUrl, escapeHtml, refresh }) {
   dialog.oncancel = e => { if (saving) e.preventDefault(); };
   dialog.onclose = () => {
     requestId++;
+    draft = null;
     rows = [];
     sheet = null;
     form.reset();
