@@ -1,3 +1,5 @@
+    import { setupDailySales } from './modules/daily-sales.js';
+    import { setupOpening, renderOpeningReview } from './modules/opening.js';
     import { businessDate } from './core/business-date.js';
     import {
       AUTH_ACTIVITY_WRITE_THROTTLE_MS,
@@ -1286,6 +1288,7 @@
     }
 
     function applyModulePermissions() {
+      document.getElementById('daily-open').hidden = !(canAccessSubroute('ventas', 'new') && canAccessSubroute('ventas', 'registro'));
       const fallbackTab = getFirstAccessibleModule(state.activeTab);
       tabs.forEach(tab => {
         const tabName = tab.dataset.tab;
@@ -3819,7 +3822,7 @@
     }
 
     function canManageSalePayment(venta) {
-      return isCreditSale(venta) || isCashSale(venta);
+      return !venta?.daily && venta?.paymentMethod !== 'mixto' && (isCreditSale(venta) || isCashSale(venta));
     }
 
     function getNormalizedRecordPaymentHistory(record, totalAmount = 0) {
@@ -6501,7 +6504,9 @@
       }
     }
 
+    const opening = setupOpening(findProductById);
     function updateInventoryInitialLinkVisibility() {
+      opening.refresh();
       if (!inventoryInitialProductInput || !inventoryInitialLinkField || !inventoryInitialLinkInput) {
         return;
       }
@@ -6572,7 +6577,8 @@
       }
       updateInventoryInitialSubmitState();
       syncSearchablePickerTrigger(inventoryInitialProductInput);
-      setInventoryInitialStatus('Editando inventario inicial. Puedes actualizarlo aunque ya tenga movimientos relacionados.');
+      opening.refresh(true);
+      setInventoryInitialStatus('Editando el saldo en unidades de inventario. Se validarán los movimientos relacionados.');
       inventoryInitialForm?.scrollIntoView({ behavior: 'smooth', block: 'start' });
     }
 
@@ -6828,6 +6834,7 @@
     }
 
     function renderInventario() {
+      renderOpeningReview(state);
       refreshInventoryFilterOptions();
       renderInventorySummary();
       renderInventoryKardex();
@@ -8018,6 +8025,9 @@
         return;
       }
 
+      if (!setLoadingState(purchaseForm, true, { label: 'Registrando...' })) {
+        return;
+      }
       try {
         purchaseStatus.className = 'status';
         purchaseStatus.textContent = 'Registrando compra...';
@@ -8030,10 +8040,6 @@
         const cashPayload = paymentTypeValue === 'contado'
           ? resolvePurchaseCashPayload(totalAmount, { forSubmit: true })
           : { ok: true, cashOut: null, paymentReference: null, paymentBreakdown: null };
-
-        if (!setLoadingState(purchaseForm, true, { label: 'Registrando...' })) {
-          return;
-        }
 
         if (!paymentMethodValue) {
           purchaseStatus.className = 'status error';
@@ -8344,6 +8350,9 @@
         return;
       }
 
+      if (!setLoadingState(saleForm, true, { label: 'Registrando...' })) {
+        return;
+      }
       try {
         saleStatus.className = 'status';
         saleStatus.textContent = 'Registrando venta...';
@@ -8354,10 +8363,6 @@
         const cashPayload = paymentTypeValue === 'contado'
           ? salesComposer.resolveSaleCashPayload(totalAmount, { forSubmit: true })
           : { ok: true, cashReceived: null, cashChange: null, paymentReference: null, paymentBreakdown: null };
-
-        if (!setLoadingState(saleForm, true, { label: 'Registrando...' })) {
-          return;
-        }
 
         if (!paymentMethodValue) {
           saleStatus.className = 'status error';
@@ -8557,8 +8562,7 @@
             toppingId: initialLinkedTarget.type === 'topping' ? initialLinkedTarget.id : null,
             sauceId: initialLinkedTarget.type === 'sauce' ? initialLinkedTarget.id : null,
             date: inventoryInitialDateInput.value,
-            quantity: Number(inventoryInitialQuantityInput.value),
-            unitCost: Number(inventoryInitialUnitCostInput.value),
+            ...opening.amounts(),
             note: inventoryInitialNoteInput.value.trim()
           })
         });
@@ -8819,12 +8823,12 @@
         return;
       }
 
+      const editingPaymentId = getEditingPaymentId();
+      const isEditingPayment = Boolean(editingPaymentId);
+      if (!setLoadingState(paymentForm, true, { label: isEditingPayment ? 'Guardando...' : 'Registrando...' })) {
+        return;
+      }
       try {
-        const editingPaymentId = getEditingPaymentId();
-        const isEditingPayment = Boolean(editingPaymentId);
-        if (!setLoadingState(paymentForm, true, { label: isEditingPayment ? 'Guardando...' : 'Registrando...' })) {
-          return;
-        }
         paymentStatus.className = 'status';
         paymentStatus.textContent = isEditingPayment ? 'Actualizando pago...' : 'Registrando pago...';
         const response = await fetch(buildApiUrl(isEditingPayment ? `/pagos/${encodeURIComponent(editingPaymentId)}` : '/pagos'), {
@@ -8927,12 +8931,12 @@
           return;
         }
 
+        const editingExternalDebtId = getEditingExternalDebtId();
+        const isEditingExternalDebt = Boolean(editingExternalDebtId);
+        if (!setLoadingState(externalDebtForm, true, { label: isEditingExternalDebt ? 'Guardando...' : 'Guardando...' })) {
+          return;
+        }
         try {
-          const editingExternalDebtId = getEditingExternalDebtId();
-          const isEditingExternalDebt = Boolean(editingExternalDebtId);
-          if (!setLoadingState(externalDebtForm, true, { label: isEditingExternalDebt ? 'Guardando...' : 'Guardando...' })) {
-            return;
-          }
           setExternalDebtStatus(isEditingExternalDebt ? 'Actualizando deuda externa...' : 'Guardando deuda externa...');
           const response = await fetch(buildApiUrl(isEditingExternalDebt ? `/deudas-externas/${encodeURIComponent(editingExternalDebtId)}` : '/deudas-externas'), {
             method: isEditingExternalDebt ? 'PATCH' : 'POST',
@@ -8987,10 +8991,10 @@
           return;
         }
 
+        if (!setLoadingState(externalDebtPaymentForm, true, { label: 'Registrando...' })) {
+          return;
+        }
         try {
-          if (!setLoadingState(externalDebtPaymentForm, true, { label: 'Registrando...' })) {
-            return;
-          }
           setExternalDebtPaymentStatus('Registrando abono...');
           const complete = preparePaymentOperation('debt', payingExternalDebtId, payload);
           const response = await fetch(buildApiUrl(`/deudas-externas/${encodeURIComponent(payingExternalDebtId)}/abonos`), {
@@ -9039,10 +9043,10 @@
         return;
       }
 
+      if (!setLoadingState(paymentCategoryForm, true, { label: 'Guardando...' })) {
+        return;
+      }
       try {
-        if (!setLoadingState(paymentCategoryForm, true, { label: 'Guardando...' })) {
-          return;
-        }
         paymentCategoryStatus.className = 'status';
         paymentCategoryStatus.textContent = getEditingPaymentCategoryId() ? 'Actualizando clasificación...' : 'Guardando clasificación...';
         const response = await fetch(buildApiUrl('/pagos-categorias'), {
@@ -9092,10 +9096,10 @@
         return;
       }
 
+      if (!setLoadingState(paymentReimbursementForm, true, { label: 'Registrando...' })) {
+        return;
+      }
       try {
-        if (!setLoadingState(paymentReimbursementForm, true, { label: 'Registrando...' })) {
-          return;
-        }
         paymentReimbursementStatus.className = 'status';
         paymentReimbursementStatus.textContent = 'Registrando transferencia...';
         const response = await fetch(buildApiUrl('/pagos/reembolsar-lote'), {
@@ -9154,10 +9158,10 @@
           return;
         }
 
+        if (!setLoadingState(fundTransferForm, true, { label: 'Registrando...' })) {
+          return;
+        }
         try {
-          if (!setLoadingState(fundTransferForm, true, { label: 'Registrando...' })) {
-            return;
-          }
           fundTransferStatus.className = 'status';
           fundTransferStatus.textContent = 'Registrando traslado...';
           const response = await fetch(buildApiUrl('/efectivo/traslados'), {
@@ -9199,10 +9203,10 @@
           return;
         }
 
+        if (!setLoadingState(fundSettingsForm, true, { label: 'Guardando...' })) {
+          return;
+        }
         try {
-          if (!setLoadingState(fundSettingsForm, true, { label: 'Guardando...' })) {
-            return;
-          }
           fundSettingsStatus.className = 'status';
           fundSettingsStatus.textContent = 'Guardando configuración...';
           const response = await fetch(buildApiUrl('/efectivo/configuracion'), {
@@ -9211,7 +9215,8 @@
             body: JSON.stringify({
               openingCashBalance,
               openingBankBalance,
-              minimumCashReserve
+              minimumCashReserve,
+              cardRate: Number(document.getElementById('fund-card-rate').value || 0)
             })
           });
           const result = await readApiResponse(response);
@@ -9255,6 +9260,11 @@
     resetPaymentCategoryForm();
     resetInventoryMovementForms();
     bindMoneyNormalization();
+    setupDailySales({ buildApiUrl, escapeHtml, refresh: async () => {
+      await fetchProductos();
+      renderSaleRegistro();
+      renderSaleReceivables();
+    } });
     initializeAuthentication();
 
 
