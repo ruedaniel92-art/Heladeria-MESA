@@ -81,6 +81,66 @@ module.exports = [
     }
   },
   {
+    name: "venta de producto directo duplicado valida consumo total",
+    async run() {
+      const { app, restore } = loadApp();
+      try {
+        await withServer(app, async baseUrl => {
+          const token = await bootstrapAdmin(baseUrl);
+
+          const productResponse = await fetch(`${baseUrl}/productos`, {
+            method: "POST",
+            headers: jsonAuthHeaders(token),
+            body: JSON.stringify({
+              nombre: "Paleta duplicada stock",
+              tipo: "productos",
+              stockMin: 1,
+              precio: 10,
+              modoControl: "directo"
+            })
+          });
+          assert.equal(productResponse.status, 201);
+          const productId = (await productResponse.json()).producto.id;
+
+          const initialResponse = await fetch(`${baseUrl}/inventario/inicial`, {
+            method: "POST",
+            headers: jsonAuthHeaders(token),
+            body: JSON.stringify({ productId, quantity: 3, unitCost: 4 })
+          });
+          assert.equal(initialResponse.status, 201);
+
+          const saleResponse = await fetch(`${baseUrl}/ventas`, {
+            method: "POST",
+            headers: jsonAuthHeaders(token),
+            body: JSON.stringify({
+              cliente: "Cliente duplicado",
+              fecha: "2026-05-05",
+              paymentType: "contado",
+              paymentMethod: "efectivo",
+              cashReceived: 50,
+              items: [
+                { id: productId, cantidad: 2, precio: 10 },
+                { id: productId, cantidad: 2, precio: 10 }
+              ]
+            })
+          });
+          assert.equal(saleResponse.status, 400);
+          const saleResult = await saleResponse.json();
+          assert.match(String(saleResult.error || ""), /stock insuficiente/i);
+
+          const inventoryResponse = await fetch(`${baseUrl}/inventario`, {
+            headers: authHeaders(token)
+          });
+          assert.equal(inventoryResponse.status, 200);
+          const inventory = await inventoryResponse.json();
+          assert.equal(inventory.productos.find(item => String(item.id) === String(productId)).stock, 3);
+        });
+      } finally {
+        restore();
+      }
+    }
+  },
+  {
     name: "anular venta directa restaura stock y limpia cobros",
     async run() {
       const { app, restore } = loadApp();
@@ -408,6 +468,81 @@ module.exports = [
             })
           });
           assert.equal(repeatedComponentResponse.status, 400);
+        });
+      } finally {
+        restore();
+      }
+    }
+  },
+  {
+    name: "venta personalizada valida consumo total entre receta y componente repetido",
+    async run() {
+      const { app, restore } = loadApp();
+      try {
+        await withServer(app, async baseUrl => {
+          const token = await bootstrapAdmin(baseUrl);
+
+          const createProduct = async payload => {
+            const response = await fetch(`${baseUrl}/productos`, {
+              method: "POST",
+              headers: jsonAuthHeaders(token),
+              body: JSON.stringify(payload)
+            });
+            assert.equal(response.status, 201);
+            return (await response.json()).producto;
+          };
+
+          const raw = await createProduct({
+            nombre: "Base repetida receta componente",
+            tipo: "materia prima",
+            stockMin: 1,
+            medida: "lb",
+            rendimientoPorCompra: 1
+          });
+
+          const custom = await createProduct({
+            nombre: "Copa receta componente repetido",
+            tipo: "productos",
+            stockMin: 1,
+            precio: 40,
+            modoControl: "personalizado",
+            ingredientes: [{ id: raw.id, nombre: raw.nombre, cantidad: 1 }]
+          });
+
+          const initialResponse = await fetch(`${baseUrl}/inventario/inicial`, {
+            method: "POST",
+            headers: jsonAuthHeaders(token),
+            body: JSON.stringify({ productId: raw.id, quantity: 1.5, unitCost: 2 })
+          });
+          assert.equal(initialResponse.status, 201);
+
+          const saleResponse = await fetch(`${baseUrl}/ventas`, {
+            method: "POST",
+            headers: jsonAuthHeaders(token),
+            body: JSON.stringify({
+              cliente: "Cliente receta componente repetido",
+              fecha: "2026-05-05",
+              paymentType: "contado",
+              paymentMethod: "efectivo",
+              cashReceived: 40,
+              items: [{
+                id: custom.id,
+                cantidad: 1,
+                precio: 40,
+                componentes: [{ id: raw.id, cantidad: 1 }]
+              }]
+            })
+          });
+          assert.equal(saleResponse.status, 400);
+          const saleResult = await saleResponse.json();
+          assert.match(String(saleResult.error || ""), /stock insuficiente/i);
+
+          const inventoryResponse = await fetch(`${baseUrl}/inventario`, {
+            headers: authHeaders(token)
+          });
+          assert.equal(inventoryResponse.status, 200);
+          const inventory = await inventoryResponse.json();
+          assert.equal(inventory.productos.find(item => String(item.id) === String(raw.id)).stock, 1.5);
         });
       } finally {
         restore();
@@ -1065,6 +1200,7 @@ module.exports = [
             method: "POST",
             headers: jsonAuthHeaders(token),
             body: JSON.stringify({
+              operationId: "first",
               amount: 10,
               paymentMethod: "efectivo",
               paidAt: "2026-04-28"
@@ -1075,6 +1211,22 @@ module.exports = [
           assert.equal(paymentResult.venta.totalPaid, 10);
           assert.equal(paymentResult.venta.balanceDue, 20);
           assert.equal(paymentResult.venta.status, "abonada");
+          const pay = data => fetch(baseUrl + "/ventas/" + saleResult.venta.id + "/pagar", {
+            method: "POST", headers: jsonAuthHeaders(token), body: JSON.stringify({
+              amount: 10, paymentMethod: "efectivo", paidAt: "2026-04-28", ...data
+            })
+          });
+          assert.equal((await pay({})).status, 400);
+          const replay = await (await pay({ operationId: "first" })).json();
+          assert.equal(replay.replayed, true);
+          assert.equal(replay.venta.totalPaid, 10);
+          const simultaneous = await Promise.all([1, 2].map(() => pay({ operationId: "second" }).then(r => r.json())));
+          assert.equal(simultaneous.filter(p => p.replayed).length, 1);
+          assert.ok(simultaneous.every(p => p.venta.totalPaid === 20));
+          const receipts = simultaneous[0].venta.paymentHistory.map(payment => payment.receiptNumber);
+          assert.equal(new Set(receipts).size, 2);
+          assert.ok(receipts.every(number => number.startsWith("COB-")));
+          assert.equal((await pay({ operationId: "second", amount: 1 })).status, 409);
         });
       } finally {
         restore();
@@ -1133,6 +1285,7 @@ module.exports = [
             method: "POST",
             headers: jsonAuthHeaders(token),
             body: JSON.stringify({
+              operationId: "first",
               amount: 11,
               paymentMethod: "efectivo",
               paidAt: "2026-04-29"

@@ -312,6 +312,7 @@ function assignCollectionData(collectionName, records) {
 }
 
 const {
+  invalidateStore,
   commitBatch,
   createDocId,
   deleteRecord,
@@ -339,6 +340,17 @@ function syncPurchaseCardPendingPaymentOperations(compra, paymentEntry, operatio
 
   const linkedPayments = getLinkedPurchaseCardPayments(compra.id, paymentEntry.id);
   const normalizedMethod = String(paymentEntry.paymentMethod || '').trim().toLowerCase();
+  const settled = linkedPayments.find(p => p.reimbursedAt || p.status === 'reembolsado');
+  if (settled) {
+    if (normalizedMethod !== 'tarjeta' || Number(paymentEntry.amount) !== Number(settled.monto)
+      || String(paymentEntry.paymentReference || '') !== String(settled.referencia || '')
+      || String(paymentEntry.date || '') !== String(settled.fecha || '')) {
+      throw Object.assign(new Error('Settled payment'), {
+        status: 409, publicMessage: 'No puedes modificar un pago de tarjeta ya reembolsado.'
+      });
+    }
+    return;
+  }
 
   if (normalizedMethod !== 'tarjeta') {
     linkedPayments.forEach(payment => {
@@ -393,9 +405,15 @@ function syncPurchaseCardPendingPaymentOperations(compra, paymentEntry, operatio
   });
 }
 
+// Handlers share mutable collections. Concurrent reads can run together,
+// but a write needs an exclusive snapshot until its batch has completed.
+let lastWrite = Promise.resolve();
+const activeReads = new Set();
 function asyncHandler(handler) {
   return (req, res, next) => {
-    Promise.resolve(handler(req, res, next)).catch(error => {
+    const read = req.method === "GET" || req.method === "HEAD";
+    const ready = read ? lastWrite : Promise.all([lastWrite, ...activeReads]);
+    const work = ready.then(() => handler(req, res, next)).catch(error => {
       const errorDetails = String(error?.details || error?.message || '').toLowerCase();
       const isQuotaExceeded = Number(error?.code) === 8 || errorDetails.includes('quota exceeded') || errorDetails.includes('resource_exhausted');
       const status = Number(error?.status) || (isQuotaExceeded ? 503 : 500);
@@ -416,6 +434,14 @@ function asyncHandler(handler) {
         });
       }
     });
+    if (read) {
+      activeReads.add(work);
+      return work.finally(() => activeReads.delete(work));
+    }
+    lastWrite = work.finally(() => {
+      if (res.statusCode >= 400) invalidateStore();
+    });
+    return lastWrite;
   };
 }
 
@@ -472,7 +498,6 @@ const {
   getNextConsumableLayer,
   getSauceAvailableStock,
   getToppingAvailableStock,
-  removeConsumableCloseInventoryMovements,
   repairConsumableControls
 } = createConsumableHelpers({
   collections: COLLECTIONS,
@@ -487,8 +512,7 @@ const {
   getSabores: () => sabores,
   getToppingControls: () => toppingControls,
   getToppings: () => toppings,
-  getVentas: () => ventas,
-  setInventoryMovements: records => { inventoryMovements = records; }
+  getVentas: () => ventas
 });
 
 function buildNextOutgoingReceiptNumber(prefix = 'REC-') {
@@ -570,17 +594,68 @@ app.use((req, res, next) => {
   return requireAuth(req, res, next);
 });
 
-function protectModuleRoutes(permissionKey, paths) {
-  app.use(paths, requirePermission(permissionKey));
+const ROUTE_PERMISSION_RULES = [
+  { methods: ["GET"], pattern: /^\/ventas\/catalogo\/?$/, permission: "ventas", subPermission: "new" },
+  { methods: ["GET"], pattern: /^\/productos\/?$/, permission: "ingreso" },
+  { methods: ["POST"], pattern: /^\/productos\/?$/, permission: "ingreso" },
+  { methods: ["DELETE"], pattern: /^\/productos\/[^/]+\/?$/, permission: "ingreso" },
+
+  { methods: ["POST"], pattern: /^\/compras\/?$/, permission: "compras", subPermission: "new" },
+  { methods: ["GET"], pattern: /^\/compras\/?$/, permission: "compras", subPermission: "registro" },
+  { methods: ["POST"], pattern: /^\/compras\/[^/]+\/pagar\/?$/, permission: "compras", subPermission: "payables" },
+  { methods: ["POST"], pattern: /^\/compras\/[^/]+\/anular\/?$/, permission: "compras", subPermission: "registro" },
+
+  { methods: ["POST"], pattern: /^\/ventas\/?$/, permission: "ventas", subPermission: "new" },
+  { methods: ["GET"], pattern: /^\/ventas\/?$/, permission: "ventas", subPermission: "registro" },
+  { methods: ["POST"], pattern: /^\/ventas\/[^/]+\/pagar\/?$/, permission: "ventas", subPermission: "receivables" },
+  { methods: ["POST"], pattern: /^\/ventas\/[^/]+\/anular\/?$/, permission: "ventas", subPermission: "registro" },
+
+  { methods: ["GET"], pattern: /^\/pagos\/?$/, permission: "pagos", subPermission: "registro" },
+  { methods: ["POST"], pattern: /^\/pagos\/?$/, permission: "pagos", subPermission: "new" },
+  { methods: ["PATCH"], pattern: /^\/pagos\/[^/]+\/?$/, permission: "pagos", subPermission: "registro" },
+  { methods: ["POST"], pattern: /^\/pagos\/[^/]+\/reembolsar\/?$/, permission: "pagos", subPermission: "pending" },
+  { methods: ["POST"], pattern: /^\/pagos\/reembolsar-lote\/?$/, permission: "pagos", subPermission: "pending" },
+  { methods: ["GET", "POST", "DELETE"], pattern: /^\/pagos-categorias(?:\/[^/]+)?\/?$/, permission: "pagos", subPermission: "catalog" },
+
+  { methods: ["GET", "POST"], pattern: /^\/efectivo\/traslados\/?$/, permission: "efectivo", subPermission: "transfers" },
+  { methods: ["GET", "POST"], pattern: /^\/efectivo\/configuracion\/?$/, permission: "efectivo", subPermission: "settings" },
+  { methods: ["GET"], pattern: /^\/deudas-externas\/?$/, permission: "efectivo", subPermission: "external" },
+  { methods: ["POST"], pattern: /^\/deudas-externas\/?$/, permission: "efectivo", subPermission: "external" },
+  { methods: ["PATCH"], pattern: /^\/deudas-externas\/[^/]+\/?$/, permission: "efectivo", subPermission: "external" },
+  { methods: ["POST"], pattern: /^\/deudas-externas\/[^/]+\/abonos\/?$/, permission: "efectivo", subPermission: "external" },
+
+  { methods: ["GET", "POST"], pattern: /^\/sabores\/?$/, permission: "sabores", subPermission: "flavors" },
+  { methods: ["DELETE"], pattern: /^\/sabores\/[^/]+\/?$/, permission: "sabores", subPermission: "flavors" },
+  { methods: ["GET", "POST"], pattern: /^\/toppings\/?$/, permission: "sabores", subPermission: "toppings" },
+  { methods: ["DELETE"], pattern: /^\/toppings\/[^/]+\/?$/, permission: "sabores", subPermission: "toppings" },
+  { methods: ["GET", "POST"], pattern: /^\/salsas\/?$/, permission: "sabores", subPermission: "sauces" },
+  { methods: ["DELETE"], pattern: /^\/salsas\/[^/]+\/?$/, permission: "sabores", subPermission: "sauces" },
+  { methods: ["GET", "POST"], pattern: /^\/baldes-control(?:\/abrir|\/[^/]+\/cerrar)?\/?$/, permission: "sabores", subPermission: "flavors" },
+  { methods: ["GET", "POST"], pattern: /^\/toppings-control(?:\/abrir|\/[^/]+\/cerrar)?\/?$/, permission: "sabores", subPermission: "toppings" },
+  { methods: ["GET", "POST"], pattern: /^\/salsas-control(?:\/abrir|\/[^/]+\/cerrar)?\/?$/, permission: "sabores", subPermission: "sauces" },
+  { methods: ["POST"], pattern: /^\/controles\/reparar-historico\/?$/, permission: "sabores" },
+
+  { methods: ["GET"], pattern: /^\/inventario\/?$/, permission: "inventario", subPermission: "summary" },
+  { methods: ["GET"], pattern: /^\/inventario\/movimientos\/?$/, permission: "inventario", subPermission: "kardex" },
+  { methods: ["POST"], pattern: /^\/inventario\/inicial\/?$/, permission: "inventario", subPermission: "initial" },
+  { methods: ["PATCH", "DELETE"], pattern: /^\/inventario\/inicial\/[^/]+\/?$/, permission: "inventario", subPermission: "initial" },
+  { methods: ["POST"], pattern: /^\/inventario\/ajustes\/?$/, permission: "inventario", subPermission: "adjustments" },
+  { methods: ["GET", "POST"], pattern: /^\/produccion\/?$/, permission: "inventario", subPermission: "production" },
+  { methods: ["PATCH", "DELETE"], pattern: /^\/produccion\/[^/]+\/?$/, permission: "inventario", subPermission: "production" }
+];
+
+function getRoutePermissionRule(req) {
+  return ROUTE_PERMISSION_RULES.find(rule => rule.methods.includes(req.method === "HEAD" ? "GET" : req.method) && rule.pattern.test(req.path.toLowerCase()));
 }
 
-protectModuleRoutes("ingreso", ["/productos"]);
-protectModuleRoutes("sabores", ["/sabores", "/toppings", "/salsas", "/baldes-control", "/toppings-control", "/salsas-control", "/controles"]);
-protectModuleRoutes("compras", ["/compras"]);
-protectModuleRoutes("ventas", ["/ventas"]);
-protectModuleRoutes("pagos", ["/pagos", "/pagos-categorias", "/deudas-externas"]);
-protectModuleRoutes("efectivo", ["/efectivo"]);
-protectModuleRoutes("inventario", ["/inventario", "/produccion"]);
+app.use((req, res, next) => {
+  const rule = getRoutePermissionRule(req);
+  if (!rule) {
+    return next();
+  }
+
+  return requirePermission(rule.permission, rule.subPermission)(req, res, next);
+});
 
 const { registerProductRoutes } = createProductHandlers({
   app,
@@ -634,6 +709,7 @@ const { registerFlavorCatalogRoutes } = createFlavorCatalogHandlers({
 registerFlavorCatalogRoutes();
 
 const { registerControlRoutes } = createControlHandlers({
+  getCompras: () => compras,
   app,
   applyConsumableCostSnapshot,
   applyFinalCostToSalesForControl,
@@ -660,13 +736,14 @@ const { registerControlRoutes } = createControlHandlers({
   getToppings: () => toppings,
   getVentas: () => ventas,
   hydrateStore,
-  removeConsumableCloseInventoryMovements,
   repairConsumableControls,
   saveRecord
 });
 
 registerControlRoutes();
 const { registerPurchaseRoutes } = createPurchaseHandlers({
+  hasReimbursement: id => pagos.some(p => p.sourceModule === 'compras' && String(p.sourceRecordId) === String(id)
+    && (p.reimbursedAt || p.status === 'reembolsado')),
   app,
   asyncHandler,
   buildNextOutgoingReceiptNumber,
@@ -678,6 +755,7 @@ const { registerPurchaseRoutes } = createPurchaseHandlers({
   ensurePurchaseFinancialState,
   getAccountFromPaymentMethod,
   getCompras: () => compras,
+  getInventoryMovements: () => inventoryMovements,
   getMateriaPrimaStockIncrement,
   getProductos: () => productos,
   getSalsas: () => salsas,
@@ -693,7 +771,6 @@ const { registerSalesRoutes } = createSalesHandlers({
   app,
   asyncHandler,
   buildNextDocumentNumber,
-  buildNextOutgoingReceiptNumber,
   calculateSaleInvoiceTotal,
   collections: COLLECTIONS,
   commitBatch,
@@ -708,6 +785,8 @@ const { registerSalesRoutes } = createSalesHandlers({
   getActiveToppingControlForTopping,
   getBaldesControl: () => baldesControl,
   getControlCostValues,
+  getCompras: () => compras,
+  getInventoryMovements: () => inventoryMovements,
   getProductInventoryMode,
   getProductos: () => productos,
   getSalsas: () => salsas,
@@ -782,6 +861,7 @@ const { registerInventoryRoutes } = createInventoryHandlers({
 registerInventoryRoutes();
 
 const { registerProductionRoutes } = createProductionHandlers({
+  getVentas: () => ventas,
   app,
   asyncHandler,
   buildInventoryMovement,
@@ -831,8 +911,6 @@ if (require.main === module) {
     console.log(`Servidor en http://localhost:${port}`);
   });
 }
-
-
 
 
 

@@ -1,10 +1,13 @@
+const { invoicePayment } = require("./shared/invoice-payment");
+const { saleConsumption } = require("./shared/sale-consumption");
+const { planStockLayers } = require("./shared/stock-layers");
 const crypto = require("crypto");
+const { isCancelledRecord } = require("./shared/status");
 
 function createSalesHandlers({
   app,
   asyncHandler,
   buildNextDocumentNumber,
-  buildNextOutgoingReceiptNumber,
   calculateSaleInvoiceTotal,
   collections,
   commitBatch,
@@ -29,12 +32,14 @@ function createSalesHandlers({
   getToppingControls,
   getToppings,
   getVentas,
+  getCompras,
+  getInventoryMovements,
   hydrateStore,
   normalizeFlavorName,
   saveRecord
 }) {
   function isCancelledSale(venta) {
-    return String(venta?.status || "").trim().toLowerCase() === "anulada";
+    return isCancelledRecord(venta);
   }
 
   function addStock(productos, productId, quantity, affectedProducts) {
@@ -45,6 +50,40 @@ function createSalesHandlers({
     }
     producto.stock = Number(producto.stock || 0) + amount;
     affectedProducts.set(String(producto.id), producto);
+  }
+
+  function addConsumption(consumptionByProductId, productId, quantity) {
+    const normalizedProductId = String(productId || "");
+    const amount = Number(quantity || 0);
+    if (!normalizedProductId || amount <= 0) {
+      return;
+    }
+    consumptionByProductId.set(normalizedProductId, (consumptionByProductId.get(normalizedProductId) || 0) + amount);
+  }
+
+  function validateAggregatedStockConsumption(productos, items) {
+    const consumptionByProductId = new Map();
+
+    for (const row of saleConsumption(items)) {
+      addConsumption(consumptionByProductId, row.productId, row.quantity);
+    }
+
+    const invalidEntry = Array.from(consumptionByProductId.entries()).find(([productId, totalQuantity]) => {
+      const producto = productos.find(entry => String(entry.id) === String(productId));
+      return !producto || Number(producto.stock || 0) - Number(totalQuantity || 0) < -0.0001;
+    });
+
+    if (!invalidEntry) {
+      return null;
+    }
+
+    const [productId, totalQuantity] = invalidEntry;
+    const producto = productos.find(entry => String(entry.id) === String(productId));
+    return {
+      productName: producto?.nombre || "producto",
+      availableStock: Number(producto?.stock || 0),
+      requiredStock: Number(totalQuantity || 0)
+    };
   }
 
   function decrementControlMetric(collection, controlId, metric, amount, affectedControls) {
@@ -62,6 +101,31 @@ function createSalesHandlers({
   }
 
   function registerSalesRoutes() {
+    app.get("/ventas/catalogo", asyncHandler(async (req, res) => {
+      const { productos, compras, ventas, sabores, toppings, salsas, baldesControl, toppingControls, sauceControls, inventoryMovements } = collections;
+      await hydrateStore([productos, compras, ventas, sabores, toppings, salsas, baldesControl, toppingControls, sauceControls, inventoryMovements], { forceRefresh: true });
+      // Only fields needed by the sale composer. Never include invoices, costs or customers.
+      const pick = (record, fields) => Object.fromEntries(fields.split(" ").map(key => [key, record[key]]));
+      const options = (list, available) => list.map(item => ({
+        ...pick(item, "id nombre materiaPrimaId materiaPrimaNombre precio"),
+        availableStock: available(item.id)
+      }));
+      const open = (list, key) => list.filter(c => c.estado === "abierto").map(c => pick(c, "id estado " + key));
+      res.json({
+        productos: getProductos().map(item => ({
+          ...pick(item, "id nombre precio tipo modoControl stock medida controlSabores rendimientoPorCompra pelotasPorUnidad"),
+          ingredientes: (item.ingredientes || []).map(i => pick(i, "id nombre cantidad linkedType linkedId linkedName flavorId flavorName toppingId toppingName sauceId sauceName"))
+        })),
+        sabores: options(getSabores(), getFlavorAvailableStock),
+        toppings: options(getToppings(), getToppingAvailableStock),
+        sauces: options(getSalsas(), getSauceAvailableStock),
+        bucketControls: open(getBaldesControl(), "saborId"),
+        toppingControls: open(getToppingControls(), "toppingId"),
+        sauceControls: open(getSauceControls(), "sauceId"),
+        nextDocument: buildNextDocumentNumber(getVentas(), "FV")
+      });
+    }));
+
     app.post("/ventas", asyncHandler(async (req, res) => {
       await hydrateStore();
       const productos = getProductos();
@@ -73,7 +137,7 @@ function createSalesHandlers({
       const toppingControls = getToppingControls();
       const sauceControls = getSauceControls();
 
-      const { documento, cliente, fecha, items, id, nombre, cantidad, precio, paymentType, paymentMethod, dueDate, cashReceived, cashChange, paymentReference } = req.body;
+      const { documento, cliente, fecha, items, id, nombre, cantidad, precio, paymentType, paymentMethod, dueDate, cashReceived, cashChange, paymentReference } = req.body || {};
       const invoiceItems = Array.isArray(items)
         ? items
         : (id || nombre || cantidad !== undefined || precio !== undefined)
@@ -86,15 +150,22 @@ function createSalesHandlers({
 
       const normalizedDocument = String(documento || "").trim() || buildNextDocumentNumber(ventas, "FV");
 
+      if (ventas.some(v => String(v.documento || "").trim().toUpperCase() === normalizedDocument.toUpperCase())) {
+        return res.status(409).json({ error: "La factura ya existe. Actualiza el registro antes de volver a cobrar." });
+      }
+
       const parsedDate = new Date(fecha);
       if (Number.isNaN(parsedDate.getTime())) {
         return res.status(400).json({ error: "La fecha de la venta no es válida." });
       }
 
       const normalizedPaymentType = String(paymentType || "").trim().toLowerCase();
-      const normalizedPaymentMethod = String(paymentMethod || "").trim();
+      const normalizedPaymentMethod = String(paymentMethod || "").trim().toLowerCase();
       const normalizedPaymentReference = String(paymentReference || "").trim();
 
+      if (normalizedPaymentType === "contado" && ![...creditPaymentMethods, "mixto"].includes(normalizedPaymentMethod)) {
+        return res.status(400).json({ error: "Metodo de pago invalido." });
+      }
       if (!normalizedPaymentType || !normalizedPaymentMethod) {
         return res.status(400).json({ error: "Tipo de pago y método de pago son obligatorios." });
       }
@@ -117,23 +188,25 @@ function createSalesHandlers({
       }
 
       const normalizedCashReceived = cashReceived === null || cashReceived === undefined || cashReceived === "" ? null : Number(cashReceived);
-      const normalizedCashChange = cashChange === null || cashChange === undefined || cashChange === "" ? null : Number(cashChange);
 
-      if (normalizedPaymentType === "contado" && (normalizedCashReceived === null || Number.isNaN(normalizedCashReceived) || normalizedCashReceived < 0)) {
+      if (normalizedPaymentType === "contado" && (normalizedCashReceived === null || !Number.isFinite(normalizedCashReceived) || normalizedCashReceived < 0)) {
         return res.status(400).json({ error: "Monto recibido inválido para ventas de contado." });
       }
 
       let saleValidationError = "";
       const validatedItems = invoiceItems.map(item => {
+        if (!item || typeof item !== "object" || Array.isArray(item)) return null;
         const itemId = item.id !== undefined && item.id !== null ? String(item.id) : "";
         const itemNombre = String(item.nombre || "").trim();
         const itemCantidad = Number(item.cantidad);
         const itemPrecio = Number(item.precio);
+        if ([item.sabores, item.adicionales, item.componentes].some(rows => rows != null
+          && (!Array.isArray(rows) || rows.some(row => !row || typeof row !== "object" || Array.isArray(row))))) return null;
         const itemSabores = Array.isArray(item.sabores) ? item.sabores : [];
         const itemAdicionales = Array.isArray(item.adicionales) ? item.adicionales : [];
         const itemComponentes = Array.isArray(item.componentes) ? item.componentes : [];
 
-        if ((!itemId && !itemNombre) || Number.isNaN(itemCantidad) || itemCantidad <= 0 || Number.isNaN(itemPrecio) || itemPrecio < 0) {
+        if ((!itemId && !itemNombre) || !Number.isFinite(itemCantidad) || itemCantidad <= 0 || !Number.isFinite(itemPrecio) || itemPrecio < 0) {
           return null;
         }
 
@@ -146,12 +219,20 @@ function createSalesHandlers({
         }
 
         const inventoryMode = getProductInventoryMode(producto);
+        if (!["directo", "preparacion-interna", "helado-sabores", "mixto", "personalizado", "receta"].includes(inventoryMode)) {
+          saleValidationError = "Selecciona un producto de venta. Las materias primas solo se usan como ingredientes o extras.";
+          return null;
+        }
         const requiresFlavorControl = inventoryMode === "helado-sabores" || inventoryMode === "mixto";
         const requiresRecipeControl = inventoryMode === "receta" || inventoryMode === "mixto" || (inventoryMode === "personalizado" && Array.isArray(producto.ingredientes) && producto.ingredientes.length > 0);
         const requiresFreeComponents = inventoryMode === "personalizado";
         const pelotasPorUnidad = requiresFlavorControl ? Number(producto.pelotasPorUnidad || 0) : 0;
         const totalPelotasRequeridas = requiresFlavorControl ? itemCantidad * pelotasPorUnidad : 0;
 
+        if (!requiresFlavorControl && itemSabores.length) {
+          saleValidationError = "Solo un producto con control de sabores admite porciones de helado.";
+          return null;
+        }
         const normalizedSabores = itemSabores.map(sabor => {
           const saborId = sabor?.id !== undefined && sabor?.id !== null ? String(sabor.id) : "";
           const saborNombre = normalizeFlavorName(sabor?.nombre);
@@ -260,7 +341,7 @@ function createSalesHandlers({
           const cantidad = Number(component?.cantidad);
           const precio = component?.precio === undefined || component?.precio === null || component?.precio === "" ? 0 : Number(component.precio);
 
-          if (!componentProduct || !["materia-prima", "directo", "preparacion-interna"].includes(componentMode) || Number.isNaN(cantidad) || cantidad <= 0 || Number.isNaN(precio) || precio < 0) {
+          if (!componentProduct || !["materia-prima", "directo", "preparacion-interna"].includes(componentMode) || !Number.isFinite(cantidad) || cantidad <= 0 || !Number.isFinite(precio) || precio < 0) {
             return null;
           }
 
@@ -318,7 +399,7 @@ function createSalesHandlers({
             const flavorId = ingredient.flavorId !== undefined && ingredient.flavorId !== null ? String(ingredient.flavorId).trim() : linkedType === "flavor" ? linkedId : "";
             const toppingId = ingredient.toppingId !== undefined && ingredient.toppingId !== null ? String(ingredient.toppingId).trim() : linkedType === "topping" ? linkedId : "";
             const sauceId = ingredient.sauceId !== undefined && ingredient.sauceId !== null ? String(ingredient.sauceId).trim() : linkedType === "sauce" ? linkedId : "";
-            if (!materiaPrima || Number.isNaN(consumoUnitario) || consumoUnitario <= 0) {
+            if (!materiaPrima || !Number.isFinite(consumoUnitario) || consumoUnitario <= 0) {
               return null;
             }
             const linkedFlavor = flavorId
@@ -444,7 +525,7 @@ function createSalesHandlers({
           const cantidad = Number(adicional?.cantidad);
           const precio = tipo === "topping-incluido" ? 0 : Number(adicional?.precio);
 
-          if (!tipo || !nombre || !Number.isInteger(cantidad) || cantidad <= 0 || Number.isNaN(precio) || precio < 0) {
+          if (!tipo || !nombre || !Number.isInteger(cantidad) || cantidad <= 0 || !Number.isFinite(precio) || precio < 0) {
             return null;
           }
 
@@ -652,6 +733,13 @@ function createSalesHandlers({
         return res.status(400).json({ error: saleValidationError || "Cada item debe tener producto válido, stock suficiente, cantidad y precio." });
       }
 
+      const invalidAggregatedStock = validateAggregatedStockConsumption(productos, validatedItems);
+      if (invalidAggregatedStock) {
+        return res.status(400).json({
+          error: `Stock insuficiente para ${invalidAggregatedStock.productName}. Disponible: ${invalidAggregatedStock.availableStock}, requerido: ${invalidAggregatedStock.requiredStock}.`
+        });
+      }
+
       const componentConsumptionById = new Map();
       validatedItems.forEach(item => {
         (item.componentes || []).forEach(component => {
@@ -676,8 +764,29 @@ function createSalesHandlers({
           : 0;
         return sum + item.cantidad * item.precio + addonsTotal + componentsTotal;
       }, 0);
-      if (normalizedPaymentType === "contado" && normalizedCashReceived < totalFactura) {
+      if (!Number.isFinite(totalFactura)) return res.status(400).json({ error: "Total de venta fuera de rango." });
+      if (normalizedPaymentType === "contado" && normalizedCashReceived + 1e-7 < totalFactura) {
         return res.status(400).json({ error: "El monto recibido debe cubrir el total de la factura." });
+      }
+
+      const layers = planStockLayers({ products: productos, movements: getInventoryMovements(),
+        targets: [...getSabores(), ...getToppings(), ...getSalsas()],
+        sales: getVentas(), purchases: getCompras(), collection: collections.inventoryMovements });
+      const consumedLayers = [];
+      const used = new Map();
+      const availability = { flavorId: getFlavorAvailableStock, toppingId: getToppingAvailableStock, sauceId: getSauceAvailableStock };
+      for (const { productId, quantity, link } of saleConsumption(validatedItems)) {
+        if (link) {
+          const key = link.field + ":" + link.id;
+          const count = (used.get(key) || 0) + quantity;
+          if (count > availability[link.field](link.id) + 1e-7) {
+            return res.status(400).json({ error: "Stock insuficiente del sabor, topping o salsa seleccionado." });
+          }
+          used.set(key, count);
+        }
+        const allocation = layers.take(productId, quantity, link);
+        if (!allocation) return res.status(409).json({ error: "El saldo no coincide con las entradas de inventario. Revisa el Kardex." });
+        consumedLayers.push(...allocation.consumedLayers);
       }
 
       validatedItems.forEach(item => {
@@ -859,7 +968,9 @@ function createSalesHandlers({
       });
 
       const venta = {
-        id: createDocId(collections.ventas),
+        id: "fv-" + crypto.createHash("sha256").update(normalizedDocument.toUpperCase()).digest("hex"),
+        consumedLayers,
+        createdBy: req.authUser.id,
         documento: normalizedDocument,
         cliente: String(cliente).trim(),
         fecha: parsedDate.toISOString(),
@@ -869,7 +980,7 @@ function createSalesHandlers({
         paymentReference: normalizedPaymentType === "contado" ? (normalizedPaymentReference || null) : null,
         dueDate: normalizedPaymentType === "credito" && parsedDueDate ? parsedDueDate.toISOString() : null,
         cashReceived: normalizedPaymentType === "contado" ? normalizedCashReceived : null,
-        cashChange: normalizedPaymentType === "contado" ? (normalizedCashChange ?? (normalizedCashReceived - totalFactura)) : null,
+        cashChange: normalizedPaymentType === "contado" ? Math.max(0, normalizedCashReceived - totalFactura) : null,
         paidAt: normalizedPaymentType === "contado" ? parsedDate.toISOString() : null,
         paymentHistory: normalizedPaymentType === "contado"
           ? [{
@@ -892,11 +1003,12 @@ function createSalesHandlers({
       ensureSaleFinancialState(venta);
       ventas.push(venta);
       await commitBatch([
+        ...layers.operations(),
         ...productos.map(producto => ({ type: "set", collection: collections.productos, id: producto.id, data: producto })),
         ...baldesControl.map(bucket => ({ type: "set", collection: collections.baldesControl, id: bucket.id, data: bucket })),
         ...toppingControls.map(control => ({ type: "set", collection: collections.toppingControls, id: control.id, data: control })),
         ...sauceControls.map(control => ({ type: "set", collection: collections.sauceControls, id: control.id, data: control })),
-        { type: "set", collection: collections.ventas, id: venta.id, data: venta }
+        { type: "create", collection: collections.ventas, id: venta.id, data: venta }
       ]);
       res.status(201).json({ message: "Venta registrada.", venta });
     }));
@@ -953,22 +1065,22 @@ function createSalesHandlers({
       const totalAmount = Number(venta.totalAmount || calculateSaleInvoiceTotal(venta));
       const existingPaymentHistory = Array.isArray(venta.paymentHistory) ? venta.paymentHistory : [];
       const requestedPaymentEntryId = String(req.body?.paymentEntryId || "").trim();
-      const canEditSingleSettledCreditPayment = isCreditSale && Number(venta.balanceDue || 0) <= 0.0001 && existingPaymentHistory.length === 1;
-      const existingPayment = isCreditSale
-        ? (requestedPaymentEntryId
-          ? existingPaymentHistory.find(entry => String(entry.id) === requestedPaymentEntryId) || null
-          : (canEditSingleSettledCreditPayment ? existingPaymentHistory[0] : null))
+      const existingPayment = isCreditSale && requestedPaymentEntryId
+        ? existingPaymentHistory.find(entry => String(entry.id) === requestedPaymentEntryId) || null
         : null;
       const paymentAmount = isCreditSale
         ? Number(req.body?.amount)
         : totalAmount;
+
+      const operation = invoicePayment(req, venta, "venta", paymentAmount, paymentMethod, paymentReference, paidAt, requestedPaymentEntryId);
+      if (operation.status) return res.status(operation.status).json(operation.body);
 
       if (requestedPaymentEntryId && isCreditSale && !existingPayment) {
         return res.status(404).json({ error: "No se encontró el abono seleccionado para esta venta." });
       }
 
       if (isCreditSale) {
-        if (Number.isNaN(paymentAmount) || paymentAmount <= 0) {
+        if (!Number.isFinite(paymentAmount) || paymentAmount <= 0) {
           return res.status(400).json({ error: "El monto del abono debe ser mayor a cero." });
         }
         const maxAllowedAmount = existingPayment
@@ -981,8 +1093,12 @@ function createSalesHandlers({
 
       const currentCashReceived = Number(venta.cashReceived);
       const currentCashChange = Number(venta.cashChange);
+      operation.record();
+      // Collections have their own sequence within the unique sales invoice.
+      const paymentIndex = existingPayment ? existingPaymentHistory.indexOf(existingPayment)
+        : isCashSale ? 0 : existingPaymentHistory.length;
       const receiptNumber = paymentMethod === "efectivo"
-        ? (existingPayment?.receiptNumber || buildNextOutgoingReceiptNumber())
+        ? (existingPaymentHistory[paymentIndex]?.receiptNumber || "COB-" + venta.documento + "-" + String(paymentIndex + 1).padStart(3, "0"))
         : null;
       const resolvedPaymentReference = paymentMethod === "efectivo"
         ? receiptNumber
@@ -1144,6 +1260,10 @@ function createSalesHandlers({
           .forEach(controlId => decrementControlMetric(sauceControls, controlId, "ventasAsociadas", 1, affectedSauceControls));
       });
 
+      const layers = planStockLayers({ products: productos, movements: getInventoryMovements(),
+        sales: getVentas(), purchases: getCompras(), collection: collections.inventoryMovements });
+      layers.restore(venta.consumedLayers);
+      venta.cancelledBy = req.authUser.id;
       venta.status = "anulada";
       venta.cancelledAt = new Date().toISOString();
       venta.cancelledReason = String(req.body?.reason || "").trim() || "Anulada desde la app";
@@ -1155,6 +1275,7 @@ function createSalesHandlers({
       ensureSaleFinancialState(venta);
 
       await commitBatch([
+        ...layers.operations(),
         ...Array.from(affectedProducts.values()).map(producto => ({ type: "set", collection: collections.productos, id: producto.id, data: producto })),
         ...Array.from(affectedBuckets.values()).map(bucket => ({ type: "set", collection: collections.baldesControl, id: bucket.id, data: bucket })),
         ...Array.from(affectedToppingControls.values()).map(control => ({ type: "set", collection: collections.toppingControls, id: control.id, data: control })),

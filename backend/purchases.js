@@ -1,4 +1,6 @@
+const { invoicePayment } = require("./shared/invoice-payment");
 const crypto = require("crypto");
+const { isCancelledRecord } = require("./shared/status");
 
 function createPurchaseHandlers({
   app,
@@ -12,6 +14,8 @@ function createPurchaseHandlers({
   ensurePurchaseFinancialState,
   getAccountFromPaymentMethod,
   getCompras,
+  hasReimbursement,
+  getInventoryMovements = () => [],
   getMateriaPrimaStockIncrement,
   getProductos,
   getSalsas,
@@ -22,7 +26,7 @@ function createPurchaseHandlers({
   syncPurchaseCardPendingPaymentOperations
 }) {
   function isCancelledPurchase(compra) {
-    return String(compra?.status || "").trim().toLowerCase() === "anulada";
+    return isCancelledRecord(compra);
   }
 
   function removeLinkedPurchasePaymentOperations(compra, operations) {
@@ -34,6 +38,83 @@ function createPurchaseHandlers({
     });
   }
 
+  function isCanonicalPurchaseMovement(movement, compraId = null) {
+    if (!movement || movement.isCanonical !== true || String(movement.sourceType || "").trim().toLowerCase() !== "compra") {
+      return false;
+    }
+    if (compraId === null || compraId === undefined) {
+      return true;
+    }
+    return String(movement.sourceId || "") === String(compraId);
+  }
+
+  function getMovementOriginalQuantity(movement) {
+    return Number(movement.originalQuantity ?? movement.cantidad ?? 0);
+  }
+
+  function getMovementOriginalValue(movement) {
+    return Number(movement.originalValue ?? movement.costoTotal ?? 0);
+  }
+
+  function hasConsumedCanonicalMovement(movement) {
+    const originalQuantity = getMovementOriginalQuantity(movement);
+    const remainingQuantity = Number(movement.remainingQuantity ?? originalQuantity);
+    return remainingQuantity < originalQuantity - 0.0001;
+  }
+
+  function buildCanonicalPurchaseMovement({ compra, item, producto, itemIndex }) {
+    const originalQuantity = getMateriaPrimaStockIncrement(producto, item.cantidad);
+    const originalValue = Number(item.costo || 0) * Number(item.cantidad || 0);
+    const unitCost = originalQuantity > 0 ? originalValue / originalQuantity : 0;
+    const linkedName = item.flavorName || item.toppingName || item.sauceName || null;
+
+    return {
+      id: createDocId(collections.inventoryMovements),
+      productoId: String(producto.id),
+      productoNombre: String(producto.nombre || "").trim(),
+      productoTipo: producto.modoControl || producto.tipo || producto.type || null,
+      tipo: "compra-canonica",
+      direccion: "entrada",
+      cantidad: originalQuantity,
+      fecha: compra.fecha,
+      observacion: linkedName ? `Compra ${compra.documento} - ${linkedName}` : `Compra ${compra.documento}`,
+      referencia: compra.documento,
+      costoUnitario: unitCost,
+      costoTotal: originalValue,
+      originalQuantity,
+      originalValue,
+      remainingQuantity: originalQuantity,
+      remainingValue: originalValue,
+      sourceType: "compra",
+      sourceId: compra.id,
+      sourceDocument: compra.documento,
+      sourceItemIndex: itemIndex,
+      sourceItemId: `${compra.id}:${itemIndex}`,
+      costMethod: "PEPS",
+      costStatus: "final",
+      isCanonical: true,
+      status: "activo",
+      flavorId: item.flavorId || null,
+      flavorName: item.flavorName || null,
+      toppingId: item.toppingId || null,
+      toppingName: item.toppingName || null,
+      sauceId: item.sauceId || null,
+      sauceName: item.sauceName || null,
+      linkedName,
+      createdAt: new Date().toISOString()
+    };
+  }
+
+  function cancelCanonicalPurchaseMovement(movement, reason) {
+    movement.status = "anulada";
+    movement.cancelledAt = new Date().toISOString();
+    movement.cancelledReason = reason;
+    movement.remainingQuantity = 0;
+    movement.remainingValue = 0;
+    movement.updatedAt = new Date().toISOString();
+    return movement;
+  }
+
   function registerPurchaseRoutes() {
     app.post("/compras", asyncHandler(async (req, res) => {
       await hydrateStore();
@@ -43,14 +124,14 @@ function createPurchaseHandlers({
       const toppings = getToppings();
       const salsas = getSalsas();
 
-      const { documento, proveedor, fecha, items, id, nombre, cantidad, costo, paymentType, paymentMethod, dueDate, cashOut, cashReceived, paymentReference } = req.body;
+      const { documento, proveedor, fecha, items, id, nombre, cantidad, costo, paymentType, paymentMethod, dueDate, cashOut, cashReceived, paymentReference } = req.body || {};
       const invoiceItems = Array.isArray(items)
         ? items
         : (id || nombre || cantidad !== undefined || costo !== undefined)
           ? [{ id, nombre, cantidad, costo }]
           : [];
 
-      if (!documento || !proveedor || !fecha || !invoiceItems.length) {
+      if (!String(documento || "").trim() || !String(proveedor || "").trim() || !fecha || !invoiceItems.length) {
         return res.status(400).json({ error: "Campos invÃ¡lidos. Documento, proveedor, fecha e items son obligatorios." });
       }
 
@@ -59,9 +140,20 @@ function createPurchaseHandlers({
         return res.status(400).json({ error: "La fecha de la compra no es vÃ¡lida." });
       }
 
-      const normalizedPaymentType = String(paymentType || "").trim().toLowerCase();
-      const normalizedPaymentMethod = String(paymentMethod || "").trim();
+      const invoiceKey = (supplier, document, date) => JSON.stringify([
+        String(supplier).trim().toUpperCase(), String(document).trim().toUpperCase(), String(date).slice(0, 10)
+      ]);
+      const key = invoiceKey(proveedor, documento, parsedDate.toISOString());
+      if (compras.some(c => invoiceKey(c.proveedor, c.documento, c.fecha) === key)) {
+        return res.status(409).json({ error: "Ya se registro ese documento de compra para el proveedor y fecha." });
+      }
 
+      const normalizedPaymentType = String(paymentType || "").trim().toLowerCase();
+      const normalizedPaymentMethod = String(paymentMethod || "").trim().toLowerCase();
+
+      if (normalizedPaymentType === "contado" && ![...creditPaymentMethods, "mixto"].includes(normalizedPaymentMethod)) {
+        return res.status(400).json({ error: "Metodo de pago invalido." });
+      }
       if (!normalizedPaymentType || !normalizedPaymentMethod) {
         return res.status(400).json({ error: "Tipo de pago y mÃ©todo de pago son obligatorios." });
       }
@@ -79,7 +171,7 @@ function createPurchaseHandlers({
         : Number(cashOut);
       const normalizedPaymentReference = String(paymentReference || "").trim();
 
-      if (normalizedPaymentType === "contado" && (normalizedCashOut === null || Number.isNaN(normalizedCashOut) || normalizedCashOut <= 0)) {
+      if (normalizedPaymentType === "contado" && (normalizedCashOut === null || !Number.isFinite(normalizedCashOut) || normalizedCashOut <= 0)) {
         return res.status(400).json({ error: "Monto de salida invÃ¡lido para compras de contado." });
       }
 
@@ -97,6 +189,7 @@ function createPurchaseHandlers({
         : Number(cashReceived);
 
       const validatedItems = invoiceItems.map(item => {
+        if (!item || typeof item !== "object" || Array.isArray(item)) return null;
         const itemId = item.id !== undefined && item.id !== null ? String(item.id) : "";
         const itemNombre = String(item.nombre || "").trim();
         const itemCantidad = Number(item.cantidad);
@@ -105,7 +198,7 @@ function createPurchaseHandlers({
         const itemToppingId = item.toppingId !== undefined && item.toppingId !== null ? String(item.toppingId).trim() : "";
         const itemSauceId = item.sauceId !== undefined && item.sauceId !== null ? String(item.sauceId).trim() : "";
 
-        if ((!itemId && !itemNombre) || Number.isNaN(itemCantidad) || itemCantidad <= 0 || Number.isNaN(itemCosto) || itemCosto < 0) {
+        if ((!itemId && !itemNombre) || !Number.isFinite(itemCantidad) || itemCantidad <= 0 || !Number.isFinite(itemCosto) || itemCosto < 0) {
           return null;
         }
 
@@ -173,14 +266,22 @@ function createPurchaseHandlers({
         return res.status(400).json({ error: "Cada item debe tener producto vÃ¡lido, cantidad, precio y un sabor, topping o salsa/aderezo vÃ¡lido cuando la materia prima estÃ© vinculada." });
       }
 
-      validatedItems.forEach(item => {
-        const producto = productos.find(p => String(p.id) === String(item.id));
-        if (producto) {
-          producto.stock += getMateriaPrimaStockIncrement(producto, item.cantidad);
-        }
-      });
-
-      const totalAmount = validatedItems.reduce((sum, item) => sum + Number(item.costo || 0) * Number(item.cantidad || 0), 0);
+      const totalAmount = validatedItems.reduce((sum, item) => sum + item.costo * item.cantidad, 0);
+      if (!Number.isFinite(totalAmount) || (normalizedCashReceived !== null && !Number.isFinite(normalizedCashReceived))) {
+        return res.status(400).json({ error: "Monto de compra fuera de rango." });
+      }
+      if (normalizedPaymentType === "contado" && normalizedCashOut + 1e-7 < totalAmount) {
+        return res.status(400).json({ error: "El monto entregado debe cubrir el total de la compra." });
+      }
+      const balances = new Map();
+      for (const item of validatedItems) {
+        const product = productos.find(p => String(p.id) === String(item.id));
+        const stock = balances.get(product) ?? Number(product.stock || 0);
+        const next = stock + getMateriaPrimaStockIncrement(product, item.cantidad);
+        if (!Number.isFinite(next)) return res.status(400).json({ error: "Saldo fuera de rango." });
+        balances.set(product, next);
+      }
+      for (const [product, stock] of balances) product.stock = stock;
       const initialPaymentHistory = normalizedPaymentType === "contado"
         ? [{
           id: crypto.randomUUID(),
@@ -195,7 +296,7 @@ function createPurchaseHandlers({
         : [];
 
       const compra = {
-        id: createDocId(collections.compras),
+        id: "fc-" + crypto.createHash("sha256").update(key).digest("hex"),
         documento: String(documento).trim(),
         proveedor: String(proveedor).trim(),
         fecha: parsedDate.toISOString(),
@@ -217,12 +318,23 @@ function createPurchaseHandlers({
       };
       ensurePurchaseFinancialState(compra);
       compras.push(compra);
+      const canonicalMovements = validatedItems.map((item, itemIndex) => {
+        const producto = productos.find(p => String(p.id) === String(item.id));
+        return producto ? buildCanonicalPurchaseMovement({ compra, item, producto, itemIndex }) : null;
+      }).filter(Boolean);
+      getInventoryMovements().push(...canonicalMovements);
       const purchaseOperations = [
         ...validatedItems.map(item => {
           const producto = productos.find(p => String(p.id) === String(item.id));
           return producto ? { type: "set", collection: collections.productos, id: producto.id, data: producto } : null;
         }),
-        { type: "set", collection: collections.compras, id: compra.id, data: compra }
+        { type: "create", collection: collections.compras, id: compra.id, data: compra },
+        ...canonicalMovements.map(movement => ({
+          type: "set",
+          collection: collections.inventoryMovements,
+          id: movement.id,
+          data: movement
+        }))
       ];
       if (normalizedPaymentType === "contado") {
         initialPaymentHistory.forEach(paymentEntry => {
@@ -241,7 +353,7 @@ function createPurchaseHandlers({
     }));
 
     app.post("/compras/:id/pagar", asyncHandler(async (req, res) => {
-      await hydrateStore();
+      await hydrateStore(null, { forceRefresh: true });
       const compras = getCompras();
       const { id } = req.params;
       if (!id || typeof id !== "string" || !id.trim()) {
@@ -288,22 +400,22 @@ function createPurchaseHandlers({
       const totalAmount = Number(compra.totalAmount || calculatePurchaseInvoiceTotal(compra));
       const existingPaymentHistory = Array.isArray(compra.paymentHistory) ? compra.paymentHistory : [];
       const requestedPaymentEntryId = String(req.body?.paymentEntryId || "").trim();
-      const canEditSingleSettledCreditPayment = isCreditPurchase && Number(compra.balanceDue || 0) <= 0.0001 && existingPaymentHistory.length === 1;
-      const existingPayment = isCreditPurchase
-        ? (requestedPaymentEntryId
-          ? existingPaymentHistory.find(entry => String(entry.id) === requestedPaymentEntryId) || null
-          : (canEditSingleSettledCreditPayment ? existingPaymentHistory[0] : null))
+      const existingPayment = isCreditPurchase && requestedPaymentEntryId
+        ? existingPaymentHistory.find(entry => String(entry.id) === requestedPaymentEntryId) || null
         : null;
       const paymentAmount = isCreditPurchase
         ? Number(req.body?.amount)
         : totalAmount;
+
+      const operation = invoicePayment(req, compra, "compra", paymentAmount, paymentMethod, paymentReference, paidAt, requestedPaymentEntryId);
+      if (operation.status) return res.status(operation.status).json(operation.body);
 
       if (requestedPaymentEntryId && isCreditPurchase && !existingPayment) {
         return res.status(404).json({ error: "No se encontrÃ³ el abono seleccionado para esta compra." });
       }
 
       if (isCreditPurchase) {
-        if (Number.isNaN(paymentAmount) || paymentAmount <= 0) {
+        if (!Number.isFinite(paymentAmount) || paymentAmount <= 0) {
           return res.status(400).json({ error: "El monto del abono debe ser mayor a cero." });
         }
         const maxAllowedAmount = existingPayment
@@ -314,6 +426,7 @@ function createPurchaseHandlers({
         }
       }
 
+      operation.record();
       const receiptNumber = paymentMethod === "efectivo"
         ? (existingPayment?.receiptNumber || buildNextOutgoingReceiptNumber())
         : null;
@@ -394,7 +507,7 @@ function createPurchaseHandlers({
     }));
 
     app.post("/compras/:id/anular", asyncHandler(async (req, res) => {
-      await hydrateStore();
+      await hydrateStore(null, { forceRefresh: true });
       const compras = getCompras();
       const productos = getProductos();
       const { id } = req.params;
@@ -410,14 +523,27 @@ function createPurchaseHandlers({
         return res.status(400).json({ error: "La compra ya fue anulada." });
       }
 
+      if (hasReimbursement(compra.id)) {
+        return res.status(409).json({ error: "No se puede anular una compra con pagos de tarjeta ya reembolsados." });
+      }
+
+      const canonicalMovements = getInventoryMovements()
+        .filter(movement => isCanonicalPurchaseMovement(movement, compra.id))
+        .filter(movement => String(movement.status || "activo").trim().toLowerCase() !== "anulada");
+      if (canonicalMovements.some(hasConsumedCanonicalMovement)) {
+        return res.status(409).json({ error: "No se puede anular la compra porque una o mas capas PEPS ya fueron consumidas." });
+      }
+
       const reversals = [];
       const projectedStockByProductId = new Map();
-      const invalidItem = (Array.isArray(compra.items) ? compra.items : []).find(item => {
+      const invalidItem = (Array.isArray(compra.items) ? compra.items : []).find((item, itemIndex) => {
         const producto = productos.find(entry => String(entry.id) === String(item.id));
         if (!producto) {
           return true;
         }
-        const quantityToReverse = getMateriaPrimaStockIncrement(producto, Number(item.cantidad || 0));
+        const layer = canonicalMovements.find(m => m.sourceItemIndex === itemIndex && String(m.productoId) === String(item.id));
+        const quantityToReverse = layer ? getMovementOriginalQuantity(layer)
+          : getMateriaPrimaStockIncrement(producto, Number(item.cantidad || 0));
         const productId = String(producto.id);
         const projectedStock = projectedStockByProductId.has(productId)
           ? projectedStockByProductId.get(productId)
@@ -449,9 +575,23 @@ function createPurchaseHandlers({
 
       removeLinkedPurchasePaymentOperations(compra, operations);
 
+      const cancelledReason = String(req.body?.reason || "").trim() || "Anulada desde la app";
+      canonicalMovements.forEach(movement => {
+        const originalQuantity = getMovementOriginalQuantity(movement);
+        const originalValue = getMovementOriginalValue(movement);
+        movement.originalQuantity = originalQuantity;
+        movement.originalValue = originalValue;
+        operations.push({
+          type: "set",
+          collection: collections.inventoryMovements,
+          id: movement.id,
+          data: cancelCanonicalPurchaseMovement(movement, cancelledReason)
+        });
+      });
+
       compra.status = "anulada";
       compra.cancelledAt = new Date().toISOString();
-      compra.cancelledReason = String(req.body?.reason || "").trim() || "Anulada desde la app";
+      compra.cancelledReason = cancelledReason;
       compra.paymentHistory = [];
       compra.totalPaid = 0;
       compra.balanceDue = 0;
