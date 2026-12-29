@@ -8,7 +8,10 @@ function digest(values) {
 // The replay marker shares the invoice's atomic, version-guarded write.
 function invoicePayment(req, invoice, kind, amount, method, reference, date, entryId) {
   const fingerprint = digest(["v1", kind, invoice.id, entryId || null, amount, method,
-    reference, req.body.paidAt ? date.toISOString() : null]);
+    reference, kind === "debt"
+      ? (req.body.date || req.body.fecha ? date.toISOString() : null)
+      : (req.body.paidAt ? date.toISOString() : null),
+    ...(kind === "debt" ? [String(req.body.note || req.body.observacion || "").trim()] : [])]);
   const operation = String(req.body.operationId || "").trim();
   if (!operation || typeof req.body.operationId !== "string" || operation.length > 128) {
     return { status: 400, body: { error: "Falta un identificador de pago valido. Actualiza la aplicacion." } };

@@ -482,6 +482,8 @@ function createPurchaseHandlers({
             }
           ];
 
+      const paymentEntryId = isCashPurchase ? compra.paymentHistory[0].id
+        : existingPayment?.id || compra.paymentHistory.at(-1).id;
       ensurePurchaseFinancialState(compra);
       const purchaseOperations = [
         { type: "set", collection: collections.compras, id: compra.id, data: compra }
@@ -493,6 +495,7 @@ function createPurchaseHandlers({
 
       await commitBatch(purchaseOperations);
       res.json({
+        paymentEntryId,
         message: isCashPurchase
           ? "Pago actualizado correctamente."
           : existingPayment

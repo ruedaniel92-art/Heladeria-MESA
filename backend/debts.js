@@ -1,3 +1,4 @@
+const { invoicePayment } = require("./shared/invoice-payment");
 const crypto = require("crypto");
 
 function createDebtHandlers({
@@ -83,15 +84,20 @@ function createDebtHandlers({
       }
 
       ensureExternalDebtFinancialState(debt);
-      const tercero = String(req.body?.tercero || "").trim();
-      const concepto = String(req.body?.concepto || "").trim();
-      const categoriaInput = String(req.body?.categoria ?? req.body?.category ?? "").trim();
-      const categoria = categoriaInput || String(debt.categoria || debt.category || "gasto").trim() || "gasto";
-      const tipo = String(req.body?.type || req.body?.tipo || "").trim().toLowerCase() === "por-cobrar" ? "por-cobrar" : "por-pagar";
-      const fecha = req.body?.fecha ? new Date(req.body.fecha) : new Date(debt.fecha || Date.now());
-      const dueDate = req.body?.dueDate ? new Date(req.body.dueDate) : null;
-      const monto = normalizeNonNegativeAmount(req.body?.originalAmount ?? req.body?.monto ?? req.body?.amount);
-      const observacion = String(req.body?.observacion || req.body?.note || "").trim();
+      const body = req.body || {};
+      const tercero = String(body.tercero ?? debt.tercero ?? "").trim();
+      const concepto = String(body.concepto ?? debt.concepto ?? "").trim();
+      const categoria = String(body.categoria ?? body.category ?? debt.categoria ?? debt.category ?? "gasto").trim() || "gasto";
+      const tipo = String(body.type ?? body.tipo ?? debt.type ?? debt.tipo ?? "por-pagar").trim().toLowerCase();
+      if (!["por-pagar", "por-cobrar"].includes(tipo)) {
+        return res.status(400).json({ error: "Tipo de deuda no valido." });
+      }
+      const fecha = new Date(body.fecha ?? debt.fecha ?? Date.now());
+      const due = body.dueDate === undefined ? debt.dueDate : body.dueDate;
+      const dueDate = due ? new Date(due) : null;
+      const monto = normalizeNonNegativeAmount(body.originalAmount ?? body.monto ?? body.amount ?? debt.originalAmount);
+      const note = body.observacion === undefined && body.note === undefined ? debt.observacion : body.observacion ?? body.note;
+      const observacion = String(note ?? "").trim();
 
       if (!tercero) {
         return res.status(400).json({ error: "El tercero es obligatorio." });
@@ -129,7 +135,7 @@ function createDebtHandlers({
     }));
 
     app.post("/deudas-externas/:id/abonos", asyncHandler(async (req, res) => {
-      await hydrateStore([collections.externalDebts, collections.pagos, collections.compras]);
+      await hydrateStore([collections.externalDebts, collections.pagos, collections.compras], { forceRefresh: true });
       const { id } = req.params;
       const debt = getExternalDebts().find(item => String(item.id) === String(id));
       if (!debt) {
@@ -157,6 +163,8 @@ function createDebtHandlers({
       if (!account) {
         return res.status(400).json({ error: "Selecciona si el abono se hizo por efectivo o bancos." });
       }
+      const operation = invoicePayment(req, debt, "debt", amount, account, paymentReference, fecha, requestedPaymentEntryId);
+      if (operation.status) return res.status(operation.status).json(operation.body);
       if (requestedPaymentEntryId && !existingPayment) {
         return res.status(404).json({ error: "No se encontrÃ³ el abono seleccionado para esta deuda externa." });
       }
@@ -204,10 +212,13 @@ function createDebtHandlers({
           }
         ];
       debt.updatedAt = new Date().toISOString();
+      operation.record();
+      const paymentEntryId = existingPayment?.id || debt.paymentHistory.at(-1).id;
       ensureExternalDebtFinancialState(debt);
 
       await saveRecord(collections.externalDebts, debt);
       res.json({
+        paymentEntryId,
         message: existingPayment
           ? debt.balanceDue <= 0
             ? "Abono actualizado y deuda saldada correctamente."

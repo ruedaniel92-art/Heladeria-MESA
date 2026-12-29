@@ -1208,6 +1208,7 @@ module.exports = [
           });
           assert.equal(paymentResponse.status, 200);
           const paymentResult = await paymentResponse.json();
+          assert.equal(paymentResult.paymentEntryId, paymentResult.venta.paymentHistory[0].id);
           assert.equal(paymentResult.venta.totalPaid, 10);
           assert.equal(paymentResult.venta.balanceDue, 20);
           assert.equal(paymentResult.venta.status, "abonada");

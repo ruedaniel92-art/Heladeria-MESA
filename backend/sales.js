@@ -1150,10 +1150,13 @@ function createSalesHandlers({
             }
           ];
 
+      const paymentEntryId = isCashSale ? venta.paymentHistory[0].id
+        : existingPayment?.id || venta.paymentHistory.at(-1).id;
       ensureSaleFinancialState(venta);
 
       await saveRecord(collections.ventas, venta);
       res.json({
+        paymentEntryId,
         message: isCashSale
           ? "Pago actualizado correctamente."
           : existingPayment

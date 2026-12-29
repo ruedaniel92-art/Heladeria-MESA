@@ -315,6 +315,7 @@ module.exports = [
           });
           assert.equal(paymentResponse.status, 200);
           const paymentResult = await paymentResponse.json();
+          assert.equal(paymentResult.paymentEntryId, paymentResult.compra.paymentHistory[0].id);
           assert.equal(paymentResult.compra.totalPaid, 18);
           assert.equal(paymentResult.compra.balanceDue, 30);
           assert.equal(paymentResult.compra.status, "abonada");
