@@ -297,6 +297,7 @@ export function createSalesModule(context) {
       const matchesMethod = methodFilter === 'all'
         ? true
         : String(venta.paymentMethod || '').toLowerCase() === methodFilter
+          || Number(venta.paymentBreakdown?.[methodFilter]) > 0
           || (methodFilter === 'credito' && String(venta.paymentType || '').toLowerCase() === 'credito');
       const saleDate = businessDate(venta.fecha);
       const matchesStart = startDate ? saleDate >= startDate : true;
@@ -312,6 +313,27 @@ export function createSalesModule(context) {
     }).sort(compareSalesByDocumentDescending);
   }
 
+  function describePayment(venta) {
+    if (venta.paymentMethod !== 'mixto' || !venta.paymentBreakdown) return venta.paymentMethod || '';
+    return Object.entries(venta.paymentBreakdown).filter(([method, amount]) =>
+      ['efectivo', 'transferencia', 'tarjeta'].includes(method) && Number(amount) > 0)
+      .map(([method, amount]) => method + ' ' + formatCurrency(amount)).join(' · ');
+  }
+
+  function describeOptions(venta, item) {
+    if (!venta.daily || !item.sabores?.length) return formatSalePersonalization(item);
+    const flavored = venta.items.filter(line => line.sabores?.length);
+    if (flavored.length < 2) return formatSalePersonalization(item);
+    if (item !== flavored[0]) return 'Incluido en el total de la jornada';
+    const quantities = new Map();
+    for (const line of flavored) {
+      for (const option of line.sabores) {
+        quantities.set(option.nombre, (quantities.get(option.nombre) || 0) + Number(option.porciones));
+      }
+    }
+    return 'Total de la jornada · ' + Array.from(quantities, ([label, count]) => label + ' × ' + count).join(', ');
+  }
+
   function buildSaleRegistroRows() {
     return getFilteredSales().flatMap(venta => {
       const items = Array.isArray(venta.items) ? venta.items : [{ nombre: venta.nombre, cantidad: venta.cantidad, precio: venta.precio }];
@@ -321,17 +343,17 @@ export function createSalesModule(context) {
         const total = Number(item.precio || 0) * itemQuantity
           + calculateSaleAddonsTotal(item.adicionales)
           + calculateSaleComponentsTotal(item.componentes, itemQuantity);
-        const costSummary = getSaleItemTrackedCostSummary(item, venta);
+        const costSummary = venta.daily && item.sabores?.length && items.filter(line => line.sabores?.length).length > 1 ? {} : getSaleItemTrackedCostSummary(item, venta);
         return {
           Factura: venta.documento || '',
           Cliente: venta.cliente || '',
           Fecha: formatDate(venta.fecha),
           'Tipo de pago': getSalePaymentTypeLabel(venta),
-          Metodo: venta.paymentMethod || '',
+          Metodo: describePayment(venta),
           Referencia: venta.paymentReference || '',
           'Fecha pago': lastPayment?.date ? formatDate(lastPayment.date) : '',
           Producto: item.nombre || '',
-          Personalizacion: formatSalePersonalization(item),
+          Personalizacion: describeOptions(venta, item),
           Cantidad: Number(item.cantidad || 0),
           Precio: formatCurrency(item.precio || 0),
           Total: formatCurrency(total),
@@ -521,21 +543,21 @@ export function createSalesModule(context) {
               const total = Number(item.precio || 0) * itemQuantity
                 + calculateSaleAddonsTotal(item.adicionales)
                 + calculateSaleComponentsTotal(item.componentes, itemQuantity);
-              const personalization = formatSalePersonalization(item);
+              const personalization = describeOptions(venta, item);
               const allowPaymentEditing = canManageSalePayment(venta) && !isCancelledSale(venta);
               const actionLabel = getSalePaymentActionLabel(venta);
               const lastPayment = getLastRecordPayment(venta, getSaleTotalAmount(venta));
               const referenceMarkup = lastPayment
                 ? buildPaymentEntryReceiptMarkup(lastPayment, 'sale-registro-receipt', venta.id)
                 : escapeHtml(venta.paymentReference || '-');
-              const costSummary = getSaleItemTrackedCostSummary(item, venta);
+              const costSummary = venta.daily && item.sabores?.length && items.filter(line => line.sabores?.length).length > 1 ? {} : getSaleItemTrackedCostSummary(item, venta);
               return `
                 <tr>
                   <td><button type="button" class="invoice-link-btn" data-sale-id="${escapeHtml(String(venta.id || ''))}" title="Ver factura">${escapeHtml(venta.documento || '')}</button></td>
                   <td>${escapeHtml(venta.cliente || '')}</td>
                   <td>${formatDate(venta.fecha)}</td>
                   <td>${escapeHtml(getSalePaymentTypeLabel(venta))}</td>
-                  <td>${escapeHtml(venta.paymentMethod || '')}</td>
+                  <td>${escapeHtml(describePayment(venta))}</td>
                   <td>${referenceMarkup}</td>
                   <td>${venta.paidAt ? formatDate(venta.paidAt) : '-'}</td>
                   <td class="col-producto">${escapeHtml(item.nombre || '')}</td>

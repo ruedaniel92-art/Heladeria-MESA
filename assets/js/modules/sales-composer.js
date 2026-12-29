@@ -131,6 +131,9 @@ export function createSalesComposerModule(context) {
       if (forSubmit && (!Number.isSafeInteger(cents(received)) || cents(received) < due)) {
         return { ok: false, error: 'En contado, el monto recibido debe cubrir el total de la factura.' };
       }
+      if (forSubmit && paymentMethod !== 'efectivo' && cents(received) !== due) {
+        return { ok: false, error: 'El pago electrónico debe coincidir con el total de la venta.' };
+      }
       if (forSubmit && requiresPaymentReference(paymentMethod) && !reference) {
         return { ok: false, error: 'La referencia es obligatoria para tarjeta o transferencia.' };
       }
@@ -152,6 +155,9 @@ export function createSalesComposerModule(context) {
     }
     if (forSubmit && (!Number.isSafeInteger(mixedCents) || mixedCents < due)) {
       return { ok: false, error: 'El total del detalle mixto debe cubrir el total de la factura.' };
+    }
+    if (forSubmit && cents(snapshot.transfer) + cents(snapshot.card) > due) {
+      return { ok: false, error: 'El vuelto solo puede salir del efectivo recibido.' };
     }
     if (forSubmit && snapshot.transfer > 0 && !snapshot.transferReference) {
       return { ok: false, error: 'Agrega la referencia de transferencia en el detalle mixto.' };
