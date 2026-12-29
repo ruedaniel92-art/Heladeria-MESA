@@ -224,6 +224,9 @@ export function createPaymentsModule(context) {
     fundOpeningCashInput.value = settings.openingCashBalance.toFixed(2);
     fundOpeningBankInput.value = settings.openingBankBalance.toFixed(2);
     fundMinimumCashInput.value = settings.minimumCashReserve.toFixed(2);
+    const hours = document.getElementById('closure-hours');
+    hours.value = String(state.fundSettings?.closureHours ?? 48);
+    hours.disabled = state.auth.user?.role !== 'admin';
     const rate = document.getElementById('fund-card-rate');
     if (rate) rate.value = String(state.fundSettings?.cardRate ?? 0);
   }
@@ -303,7 +306,11 @@ export function createPaymentsModule(context) {
     }
 
     state.sales.forEach(sale => {
-      if (String(sale.status || '').toLowerCase() === 'anulada') return;
+      if (String(sale.status || '').trim().toLowerCase() === 'anulada') return;
+      if (sale.cardFee > 0) movementEntries.push({
+        id: 'sale-' + sale.id + '-tarjeta-pos', account: 'banco', direction: 'salida', amount: Number(sale.cardFee), date: sale.paidAt || sale.fecha,
+        module: 'pagos', title: 'Comisión POS', detail: sale.documento, paymentMethod: 'tarjeta'
+      });
       if (sale.paymentBreakdown && sale.paymentType === 'contado') {
         for (const method of ['efectivo', 'tarjeta', 'transferencia']) {
           const amount = Number(sale.paymentBreakdown[method] || 0);
@@ -314,10 +321,6 @@ export function createPaymentsModule(context) {
             title: sale.documento, detail: sale.cliente, reference: sale.paymentReference, paymentMethod: method
           });
         }
-        if (sale.cardFee > 0) movementEntries.push({
-          id: 'sale-' + sale.id + '-tarjeta-pos', account: 'banco', direction: 'salida', amount: sale.cardFee, date: sale.paidAt || sale.fecha,
-          module: 'pagos', title: 'Comisión POS', detail: sale.documento, paymentMethod: 'tarjeta'
-        });
         return;
       }
       const totalAmount = getSaleTotalAmount(sale);
@@ -342,6 +345,7 @@ export function createPaymentsModule(context) {
     });
 
     state.purchases.forEach(purchase => {
+      if (String(purchase.status || '').trim().toLowerCase() === 'anulada') return;
       const totalAmount = getPurchaseTotalAmount(purchase);
       getNormalizedRecordPaymentHistory(purchase, totalAmount).forEach((payment, index) => {
         const paymentMethod = String(payment.paymentMethod || payment.account || purchase.paymentMethod || '').trim().toLowerCase();

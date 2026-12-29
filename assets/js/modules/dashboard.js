@@ -536,13 +536,13 @@ export function createDashboardModule(context) {
       <div class="dashboard-bar-chart">
         ${items.map(item => {
           const quantity = Number(item.quantity || 0);
-          const fillWidth = maxQuantity > 0 ? Math.max(8, (quantity / maxQuantity) * 100) : 0;
+          const fillWidth = maxQuantity > 0 ? Math.max(0, (quantity / maxQuantity) * 100) : 0;
           return `
             <div class="dashboard-bar-row">
               <div class="dashboard-bar-main">
                 <div class="dashboard-bar-header">
                   <div class="dashboard-bar-title">${escapeHtml(item.name)}</div>
-                  <div class="dashboard-bar-quantity">${escapeHtml(String(quantity))} unidad(es)</div>
+                  <div class="dashboard-bar-quantity">${escapeHtml(String(quantity))} ${quantity === 1 ? 'unidad' : 'unidades'}</div>
                 </div>
                 <div class="dashboard-bar-track">
                   <div class="dashboard-bar-fill" style="width: ${fillWidth}%;"></div>
@@ -569,14 +569,14 @@ export function createDashboardModule(context) {
     const maxTotal = items.reduce((maxValue, item) => Math.max(maxValue, Number(item.total || 0)), 0);
     container.innerHTML = items.map(item => {
       const total = Number(item.total || 0);
-      const fillWidth = maxTotal > 0 ? Math.max(8, (total / maxTotal) * 100) : 0;
+      const fillWidth = maxTotal > 0 ? Math.max(0, (total / maxTotal) * 100) : 0;
       const trendClass = item.trend === 'up' ? 'up' : item.trend === 'down' ? 'down' : '';
       return `
         <div class="dashboard-sales-month-card">
           <div class="dashboard-sales-month-top">
             <div>
               <div class="dashboard-sales-month-name">${escapeHtml(item.label)}</div>
-              <div class="dashboard-sales-month-meta">${escapeHtml(String(item.invoices))} factura(s)</div>
+              <div class="dashboard-sales-month-meta">${escapeHtml(String(item.invoices))} ${item.invoices === 1 ? 'factura' : 'facturas'}</div>
             </div>
             <div class="dashboard-sales-month-total">${escapeHtml(formatCurrency(total))}</div>
           </div>
@@ -1125,11 +1125,11 @@ export function createDashboardModule(context) {
     }
     dashboardLastUpdated.textContent = `Actualizado ${now.toLocaleDateString('es-ES', { day: '2-digit', month: 'short', year: 'numeric' })} ${now.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}`;
     dashboardSalesToday.textContent = formatCurrency(totalTodaySales);
-    dashboardSalesTodayMeta.textContent = `${todaySales.length} factura(s) registradas hoy`;
+    dashboardSalesTodayMeta.textContent = `${todaySales.length} ${todaySales.length === 1 ? 'factura' : 'facturas'} hoy`;
     dashboardSalesMonth.textContent = formatCurrency(totalMonthSales);
-    dashboardSalesMonthMeta.textContent = `${monthSales.length} factura(s) este mes`;
+    dashboardSalesMonthMeta.textContent = `${monthSales.length} ${monthSales.length === 1 ? 'factura' : 'facturas'} este mes`;
     dashboardPurchasesMonth.textContent = formatCurrency(totalMonthPurchases);
-    dashboardPurchasesMonthMeta.textContent = `${monthPurchases.length} compra(s) este mes`;
+    dashboardPurchasesMonthMeta.textContent = `${monthPurchases.length} ${monthPurchases.length === 1 ? 'compra' : 'compras'} este mes`;
     const isLossMonth = totalMonthProfit < 0;
     if (dashboardProfitCard) {
       dashboardProfitCard.classList.toggle('is-loss', isLossMonth);
@@ -1140,14 +1140,15 @@ export function createDashboardModule(context) {
     dashboardProfitMonth.textContent = formatCurrency(totalMonthProfit);
     dashboardProfitMonthMeta.textContent = `Ventas ${formatCurrency(totalMonthSales)} · costos ${formatCurrency(financialSnapshot.monthCosts)} · gastos ${formatCurrency(financialSnapshot.monthExpensePayments)}`;
     dashboardInventoryValue.textContent = formatCurrency(financialSnapshot.inventoryCostValue);
-    dashboardInventoryMeta.textContent = `${financialSnapshot.stockedProducts} producto(s) con stock · venta esperada ${formatCurrency(financialSnapshot.inventoryExpectedSalesValue)} · utilidad esperada ${formatCurrency(financialSnapshot.inventoryExpectedProfit)}`;
+    dashboardInventoryMeta.textContent = `${financialSnapshot.stockedProducts} ${financialSnapshot.stockedProducts === 1 ? 'producto' : 'productos'} con stock · venta esperada ${formatCurrency(financialSnapshot.inventoryExpectedSalesValue)} · utilidad esperada ${formatCurrency(financialSnapshot.inventoryExpectedProfit)}`;
     dashboardReceivablesTotal.textContent = formatCurrency(totalReceivables);
-    dashboardReceivablesMeta.textContent = `${receivables.length + externalReceivables.length} pendiente(s) · ${overdueReceivables.length + overdueExternalReceivables.length} vencida(s)`;
+    dashboardReceivablesMeta.textContent = `Pendientes ${receivables.length + externalReceivables.length} · Vencidas ${overdueReceivables.length + overdueExternalReceivables.length}`;
     dashboardPayablesTotal.textContent = formatCurrency(totalPayables);
-    dashboardPayablesMeta.textContent = `${payables.length + externalPayables.length} pendiente(s) · ${overduePayables.length + overdueExternalPayables.length} vencida(s)`;
+    dashboardPayablesMeta.textContent = `Pendientes ${payables.length + externalPayables.length} · Vencidas ${overduePayables.length + overdueExternalPayables.length}`;
     dashboardLowStockCount.textContent = String(lowStockProducts.length);
+    dashboardLowStockCount.classList.toggle('has-alerts', lowStockProducts.length > 0);
     dashboardLowStockMeta.textContent = lowStockProducts.length
-      ? `${lowStockProducts.length} producto(s) en o bajo mínimo`
+      ? `${lowStockProducts.length} ${lowStockProducts.length === 1 ? 'producto' : 'productos'} en o bajo mínimo`
       : 'Sin alertas críticas';
     dashboardActiveBuckets.textContent = String(activeBuckets.length);
     dashboardActiveToppings.textContent = String(activeToppings.length);

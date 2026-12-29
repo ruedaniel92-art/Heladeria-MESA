@@ -53,7 +53,7 @@ export function renderOpeningReview(state) {
         notes.push(name + ' · Se registraron ' + m.cantidad + ' porciones. Un envase rinde ' +
           product.rendimientoPorCompra + '. Si era un envase parcial, el saldo puede ser correcto.');
       }
-    } else if (m.tipo === 'cierre-control') {
+    } else if (m.tipo === 'cierre-control' && (!m.estadoCierre || m.estadoCierre === 'cerrado') && m.cantidad > 0) {
       const cost = m.consumedLayers?.reduce((sum, l) => sum + Number(l.totalCost), 0);
       waste.push(String(m.fecha).slice(0, 10) + ' · ' + name + ' · ' + m.cantidad + ' porciones · ' +
         (m.consumedLayers?.length && Number.isFinite(cost) ? 'C$' + cost.toFixed(2) : 'Sin costo histórico'));

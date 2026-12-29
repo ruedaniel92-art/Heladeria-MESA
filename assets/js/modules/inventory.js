@@ -206,16 +206,16 @@ export function createInventoryModule(context) {
             return;
           }
           const trackedCost = String(flavor.costoEstado || '').toLowerCase() === 'final'
-            ? Number(flavor.costoTotalFinal || 0)
-            : Number(flavor.costoTotalProvisional || 0);
+            ? flavor.costoTotalFinal ?? null
+            : flavor.costoTotalProvisional ?? null;
           pushMovement({
             date: venta.fecha,
             type: 'Venta sabor',
             document,
             detail: `Consumo por sabor ${flavor.nombre || soldProduct?.nombre || ''}`.trim(),
             output: Number(flavor.porciones || 0),
-            unitCost: Number(flavor.porciones || 0) > 0 ? trackedCost / Number(flavor.porciones || 1) : null,
-            totalCost: trackedCost > 0 ? trackedCost : null,
+            unitCost: trackedCost !== null && Number(flavor.porciones || 0) > 0 ? trackedCost / Number(flavor.porciones || 1) : null,
+            totalCost: trackedCost,
             sortPriority: 40
           });
         });
@@ -225,16 +225,16 @@ export function createInventoryModule(context) {
             return;
           }
           const trackedCost = String(addon.costoEstado || '').toLowerCase() === 'final'
-            ? Number(addon.costoTotalFinal || 0)
-            : Number(addon.costoTotalProvisional || 0);
+            ? addon.costoTotalFinal ?? null
+            : addon.costoTotalProvisional ?? null;
           pushMovement({
             date: venta.fecha,
             type: 'Adicional',
             document,
             detail: `Salida por ${addon.nombre || 'adicional'}`,
             output: Number(addon.cantidad || 0),
-            unitCost: Number(addon.cantidad || 0) > 0 ? trackedCost / Number(addon.cantidad || 1) : null,
-            totalCost: trackedCost > 0 ? trackedCost : null,
+            unitCost: trackedCost !== null && Number(addon.cantidad || 0) > 0 ? trackedCost / Number(addon.cantidad || 1) : null,
+            totalCost: trackedCost,
             sortPriority: 50
           });
         });
@@ -256,7 +256,7 @@ export function createInventoryModule(context) {
       const typeLabel = movementType === 'inventario-inicial'
         ? 'Inventario inicial'
         : movementType === 'cierre-control'
-          ? 'Merma cierre control'
+          ? (movement.estadoCierre === 'pendiente' ? 'Reserva de cierre' : movement.estadoCierre === 'revision' ? 'Cierre en revisión' : 'Diferencia de rendimiento')
           : movementDirection === 'salida'
             ? 'Ajuste salida'
             : 'Ajuste entrada';
@@ -275,8 +275,9 @@ export function createInventoryModule(context) {
         input: isInput ? quantity : 0,
         output: isInput ? 0 : quantity,
         unitCost: isInput ? movement.costoUnitario : null,
-        totalCost: isInput ? movement.costoTotal : null,
-        sortPriority: movementType === 'inventario-inicial' ? 5 : 15
+        // Once final, the sales already absorb the entire cost of the container.
+        totalCost: isInput ? movement.costoTotal : movement.estadoCierre === 'cerrado' ? 0 : null,
+        sortPriority: movementType === 'inventario-inicial' ? 5 : movement.estadoCierre ? 90 : 15
       });
     });
 
@@ -306,7 +307,7 @@ export function createInventoryModule(context) {
     return movements
       .map((movement, index) => ({
         ...movement,
-        sortTimestamp: movement.date ? businessDate(movement.date).setHours(0, 0, 0, 0) : 0,
+        sortTimestamp: movement.date ? businessDate(movement.date).getTime() : 0,
         index
       }))
       .sort((left, right) => {
@@ -316,7 +317,7 @@ export function createInventoryModule(context) {
         if (left.sortPriority !== right.sortPriority) {
           return left.sortPriority - right.sortPriority;
         }
-        return businessDate(left.date) - businessDate(right.date) || left.index - right.index;
+        return left.index - right.index;
       })
       .map(movement => {
         let movementUnitCost = Number(movement.unitCost ?? NaN);
@@ -418,7 +419,7 @@ export function createInventoryModule(context) {
     return state.productos
       .filter(producto => {
         if (!searchTerm) return true;
-        const searchableText = [producto.nombre, renderInventoryModeLabel(producto), renderProductType(producto)]
+        const searchableText = [producto.nombre, producto.barcode, renderInventoryModeLabel(producto), renderProductType(producto)]
           .filter(Boolean)
           .join(' ')
           .toLowerCase();
@@ -449,7 +450,7 @@ export function createInventoryModule(context) {
     const products = state.productos
       .filter(producto => {
         if (!searchTerm) return true;
-        const searchableText = [producto.nombre, renderInventoryModeLabel(producto), renderProductType(producto)]
+        const searchableText = [producto.nombre, producto.barcode, renderInventoryModeLabel(producto), renderProductType(producto)]
           .filter(Boolean)
           .join(' ')
           .toLowerCase();
@@ -501,13 +502,13 @@ export function createInventoryModule(context) {
         <tbody>
           ${summaryRows.map(({ producto, metrics }) => `
             <tr>
-              <td>${escapeHtml(producto.nombre || '')}</td>
-              <td>${escapeHtml(renderInventoryModeLabel(producto))}</td>
-              <td>${escapeHtml(formatInventoryQuantity(metrics.inputs))}</td>
-              <td>${escapeHtml(formatInventoryQuantity(metrics.outputs))}</td>
-              <td class="inventory-summary-value">${escapeHtml(formatInventoryQuantity(metrics.balance))}</td>
-              <td>${escapeHtml(formatCurrency(metrics.balanceUnitCost))}</td>
-              <td class="inventory-summary-value">${escapeHtml(formatCurrency(metrics.balanceValue))}</td>
+              <td data-label="Producto">${escapeHtml(producto.nombre || '')}</td>
+              <td data-label="Tipo">${escapeHtml(renderInventoryModeLabel(producto))}</td>
+              <td data-label="Entradas">${escapeHtml(formatInventoryQuantity(metrics.inputs))}</td>
+              <td data-label="Salidas">${escapeHtml(formatInventoryQuantity(metrics.outputs))}</td>
+              <td data-label="Saldo" class="inventory-summary-value">${escapeHtml(formatInventoryQuantity(metrics.balance))}</td>
+              <td data-label="Costo unitario PEPS">${escapeHtml(formatCurrency(metrics.balanceUnitCost))}</td>
+              <td data-label="Valor PEPS" class="inventory-summary-value">${escapeHtml(formatCurrency(metrics.balanceValue))}</td>
             </tr>
           `).join('')}
         </tbody>
