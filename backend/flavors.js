@@ -3,8 +3,10 @@ function createFlavorCatalogHandlers({
   asyncHandler,
   collections,
   createDocId,
-  deleteRecord,
+  commitBatch,
   getBaldesControl,
+  getCompras,
+  getInventoryMovements,
   getProductos,
   getSalsas,
   getSauceControls,
@@ -15,11 +17,29 @@ function createFlavorCatalogHandlers({
   hydrateStore,
   normalizeFlavorName,
   normalizeProductType,
-  saveRecord,
   setSalsas,
   setSabores,
   setToppings
 }) {
+  async function refreshCatalog() {
+    await hydrateStore(["catalogRevision"], { forceRefresh: true });
+    await hydrateStore(null, { forceRefresh: true });
+  }
+  function hasDependencies(kind, id) {
+    const linked = row => row && String(row[kind + "Id"] || "") === String(id);
+    if (getInventoryMovements().some(linked) || getCompras().some(c => Array.isArray(c.items) && c.items.some(linked))) return true;
+    if (kind === "flavor" && getBaldesControl().some(c => String(c.saborId) === String(id))) return true;
+    if (kind === "topping" && getToppingControls().some(linked)) return true;
+    if (kind === "sauce" && getSauceControls().some(linked)) return true;
+    return getProductos().some(p => Array.isArray(p.ingredientes) && p.ingredientes.some(i => i &&
+      (String(i[kind + "Id"] ?? "") === String(id) || (i.linkedType === kind && String(i.linkedId) === String(id)))));
+  }
+  function persist(collection, id, data) {
+    return commitBatch([
+      { type: "set", collection: "catalogRevision", id: "main", data: { nonce: require("node:crypto").randomUUID() } },
+      data ? { type: "set", collection, id, data } : { type: "delete", collection, id }
+    ]);
+  }
   function findMateriaPrima(materiaPrimaId) {
     return getProductos().find(producto => (
       String(producto.id) === String(materiaPrimaId)
@@ -27,24 +47,28 @@ function createFlavorCatalogHandlers({
     ));
   }
 
+  function withBarcodes(list) {
+    const codes = new Map(getProductos().map(p => [String(p.id), p.barcode]));
+    return list.map(o => ({ ...o, barcode: codes.get(String(o.materiaPrimaId)) }));
+  }
   function registerFlavorCatalogRoutes() {
     app.get("/sabores", asyncHandler(async (req, res) => {
-      await hydrateStore([collections.sabores], { forceRefresh: true });
-      res.json(getSabores());
+      await hydrateStore([collections.productos, collections.sabores], { forceRefresh: true });
+      res.json(withBarcodes(getSabores()));
     }));
 
     app.get("/toppings", asyncHandler(async (req, res) => {
-      await hydrateStore([collections.toppings], { forceRefresh: true });
-      res.json(getToppings());
+      await hydrateStore([collections.productos, collections.toppings], { forceRefresh: true });
+      res.json(withBarcodes(getToppings()));
     }));
 
     app.get("/salsas", asyncHandler(async (req, res) => {
-      await hydrateStore([collections.salsas], { forceRefresh: true });
-      res.json(getSalsas());
+      await hydrateStore([collections.productos, collections.salsas], { forceRefresh: true });
+      res.json(withBarcodes(getSalsas()));
     }));
 
     app.post("/sabores", asyncHandler(async (req, res) => {
-      await hydrateStore();
+      await refreshCatalog();
       const sabores = getSabores();
       const normalizedName = normalizeFlavorName(req.body?.nombre);
       const originalId = req.body?.originalId !== undefined && req.body?.originalId !== null ? String(req.body.originalId) : "";
@@ -66,10 +90,13 @@ function createFlavorCatalogHandlers({
         if (duplicateFlavor && String(duplicateFlavor.id) !== String(editingFlavor.id)) {
           return res.status(400).json({ error: "Ya existe un sabor con ese nombre." });
         }
+        if (String(editingFlavor.materiaPrimaId) !== materiaPrimaId && hasDependencies("flavor", originalId)) {
+          return res.status(400).json({ error: "Revisá las recetas y movimientos vinculados antes de cambiar la materia prima." });
+        }
         editingFlavor.nombre = normalizedName;
         editingFlavor.materiaPrimaId = materiaPrima.id;
         editingFlavor.materiaPrimaNombre = materiaPrima.nombre;
-        await saveRecord(collections.sabores, editingFlavor);
+        await persist(collections.sabores, editingFlavor.id, editingFlavor);
         return res.status(200).json({ message: "Sabor actualizado.", sabor: editingFlavor });
       }
 
@@ -85,12 +112,12 @@ function createFlavorCatalogHandlers({
       };
 
       sabores.push(sabor);
-      await saveRecord(collections.sabores, sabor);
+      await persist(collections.sabores, sabor.id, sabor);
       res.status(201).json({ message: "Sabor creado.", sabor });
     }));
 
     app.post("/toppings", asyncHandler(async (req, res) => {
-      await hydrateStore();
+      await refreshCatalog();
       const toppings = getToppings();
       const normalizedName = normalizeFlavorName(req.body?.nombre);
       const originalId = req.body?.originalId !== undefined && req.body?.originalId !== null ? String(req.body.originalId) : "";
@@ -112,10 +139,13 @@ function createFlavorCatalogHandlers({
         if (duplicateTopping && String(duplicateTopping.id) !== String(editingTopping.id)) {
           return res.status(400).json({ error: "Ya existe un topping con ese nombre." });
         }
+        if (String(editingTopping.materiaPrimaId) !== materiaPrimaId && hasDependencies("topping", originalId)) {
+          return res.status(400).json({ error: "Revisá las recetas y movimientos vinculados antes de cambiar la materia prima." });
+        }
         editingTopping.nombre = normalizedName;
         editingTopping.materiaPrimaId = materiaPrima.id;
         editingTopping.materiaPrimaNombre = materiaPrima.nombre;
-        await saveRecord(collections.toppings, editingTopping);
+        await persist(collections.toppings, editingTopping.id, editingTopping);
         return res.status(200).json({ message: "Topping actualizado.", topping: editingTopping });
       }
 
@@ -131,12 +161,12 @@ function createFlavorCatalogHandlers({
       };
 
       toppings.push(topping);
-      await saveRecord(collections.toppings, topping);
+      await persist(collections.toppings, topping.id, topping);
       res.status(201).json({ message: "Topping creado.", topping });
     }));
 
     app.post("/salsas", asyncHandler(async (req, res) => {
-      await hydrateStore();
+      await refreshCatalog();
       const salsas = getSalsas();
       const normalizedName = normalizeFlavorName(req.body?.nombre);
       const originalId = req.body?.originalId !== undefined && req.body?.originalId !== null ? String(req.body.originalId) : "";
@@ -158,10 +188,13 @@ function createFlavorCatalogHandlers({
         if (duplicateSauce && String(duplicateSauce.id) !== String(editingSauce.id)) {
           return res.status(400).json({ error: "Ya existe una salsa/aderezo con ese nombre." });
         }
+        if (String(editingSauce.materiaPrimaId) !== materiaPrimaId && hasDependencies("sauce", originalId)) {
+          return res.status(400).json({ error: "Revisá las recetas y movimientos vinculados antes de cambiar la materia prima." });
+        }
         editingSauce.nombre = normalizedName;
         editingSauce.materiaPrimaId = materiaPrima.id;
         editingSauce.materiaPrimaNombre = materiaPrima.nombre;
-        await saveRecord(collections.salsas, editingSauce);
+        await persist(collections.salsas, editingSauce.id, editingSauce);
         return res.status(200).json({ message: "Salsa/aderezo actualizado.", sauce: editingSauce });
       }
 
@@ -177,12 +210,12 @@ function createFlavorCatalogHandlers({
       };
 
       salsas.push(sauce);
-      await saveRecord(collections.salsas, sauce);
+      await persist(collections.salsas, sauce.id, sauce);
       res.status(201).json({ message: "Salsa/aderezo creado.", sauce });
     }));
 
     app.delete("/sabores/:id", asyncHandler(async (req, res) => {
-      await hydrateStore();
+      await refreshCatalog();
       const { id } = req.params;
       const sabores = getSabores();
       const sabor = sabores.find(item => String(item.id) === String(id));
@@ -192,17 +225,20 @@ function createFlavorCatalogHandlers({
 
       const hasSales = getVentas().some(venta => Array.isArray(venta.items) && venta.items.some(item => (Array.isArray(item.sabores) && item.sabores.some(flavor => String(flavor.id) === String(id))) || (Array.isArray(item.ingredientes) && item.ingredientes.some(ingredient => String(ingredient.flavorId) === String(id)))));
       const hasBucketControl = getBaldesControl().some(bucket => String(bucket.saborId) === String(id));
+      if (hasDependencies("flavor", id)) {
+        return res.status(400).json({ error: "Esta opción tiene recetas o movimientos vinculados." });
+      }
       if (hasSales || hasBucketControl) {
         return res.status(400).json({ error: "No se puede eliminar un sabor usado en ventas." });
       }
 
+      await persist(collections.sabores, id);
       setSabores(sabores.filter(item => String(item.id) !== String(id)));
-      await deleteRecord(collections.sabores, id);
       res.json({ message: "Sabor eliminado con éxito." });
     }));
 
     app.delete("/toppings/:id", asyncHandler(async (req, res) => {
-      await hydrateStore();
+      await refreshCatalog();
       const { id } = req.params;
       const toppings = getToppings();
       const topping = toppings.find(item => String(item.id) === String(id));
@@ -212,17 +248,20 @@ function createFlavorCatalogHandlers({
 
       const hasSales = getVentas().some(venta => Array.isArray(venta.items) && venta.items.some(item => (Array.isArray(item.adicionales) && item.adicionales.some(adicional => String(adicional.id) === String(id))) || (Array.isArray(item.ingredientes) && item.ingredientes.some(ingredient => String(ingredient.toppingId) === String(id)))));
       const hasToppingControl = getToppingControls().some(control => String(control.toppingId) === String(id));
+      if (hasDependencies("topping", id)) {
+        return res.status(400).json({ error: "Esta opción tiene recetas o movimientos vinculados." });
+      }
       if (hasSales || hasToppingControl) {
         return res.status(400).json({ error: "No se puede eliminar un topping usado en ventas." });
       }
 
+      await persist(collections.toppings, id);
       setToppings(toppings.filter(item => String(item.id) !== String(id)));
-      await deleteRecord(collections.toppings, id);
       res.json({ message: "Topping eliminado con éxito." });
     }));
 
     app.delete("/salsas/:id", asyncHandler(async (req, res) => {
-      await hydrateStore();
+      await refreshCatalog();
       const { id } = req.params;
       const salsas = getSalsas();
       const sauce = salsas.find(item => String(item.id) === String(id));
@@ -232,12 +271,15 @@ function createFlavorCatalogHandlers({
 
       const hasSales = getVentas().some(venta => Array.isArray(venta.items) && venta.items.some(item => (Array.isArray(item.adicionales) && item.adicionales.some(adicional => String(adicional.id) === String(id))) || (Array.isArray(item.ingredientes) && item.ingredientes.some(ingredient => String(ingredient.sauceId) === String(id)))));
       const hasSauceControl = getSauceControls().some(control => String(control.sauceId) === String(id));
+      if (hasDependencies("sauce", id)) {
+        return res.status(400).json({ error: "Esta opción tiene recetas o movimientos vinculados." });
+      }
       if (hasSales || hasSauceControl) {
         return res.status(400).json({ error: "No se puede eliminar una salsa/aderezo usado en ventas." });
       }
 
+      await persist(collections.salsas, id);
       setSalsas(salsas.filter(item => String(item.id) !== String(id)));
-      await deleteRecord(collections.salsas, id);
       res.json({ message: "Salsa/aderezo eliminado con éxito." });
     }));
   }

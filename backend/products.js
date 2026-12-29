@@ -3,7 +3,6 @@ function createProductHandlers({
   asyncHandler,
   collections,
   createDocId,
-  deleteRecord,
   findProductoByIdOrName,
   getCompras,
   getInventoryMovements,
@@ -17,19 +16,23 @@ function createProductHandlers({
   normalizeNonNegativeNumber,
   normalizeProductType,
   productIdentityKey,
-  saveRecord,
+  commitBatch,
   setProductos
 }) {
   function registerProductRoutes() {
+    const revision = () => ({ type: "set", collection: "catalogRevision", id: "main", data: { nonce: require("node:crypto").randomUUID() } });
     app.post("/productos", asyncHandler(async (req, res) => {
+      await hydrateStore(["catalogRevision"], { forceRefresh: true });
+      await hydrateStore([collections.productos, collections.sabores, collections.toppings, collections.salsas], { forceRefresh: true });
       await hydrateStore();
       const productos = getProductos();
       const { nombre, precio, tipo, type, stockMin, medida, ingredientes, stock, originalId, originalName, controlSabores, rendimientoPorCompra, pelotasPorUnidad, modoControl, inventoryMode } = req.body;
-      const rawType = (tipo || type || "").trim();
+      const rawType = typeof (tipo || type) === "string" ? (tipo || type).trim() : "";
       const normalizedType = normalizeProductType(rawType);
       let normalizedMode = normalizeInventoryMode(modoControl || inventoryMode);
-      const computedStockMin = !isNaN(Number(stockMin)) ? Number(stockMin) : (stock !== undefined ? Number(stock) : NaN);
-      const computedPrecio = normalizedType === "materia prima" ? undefined : (!isNaN(Number(precio)) ? Number(precio) : NaN);
+      const number = value => typeof value === "number" || (typeof value === "string" && value.trim()) ? Number(value) : NaN;
+      const computedStockMin = number(stockMin ?? stock);
+      const computedPrecio = normalizedType === "materia prima" ? undefined : number(precio);
       if (normalizedType === "materia prima") {
         normalizedMode = "materia-prima";
       }
@@ -38,8 +41,11 @@ function createProductHandlers({
       const shouldControlFlavors = normalizedMode === "helado-sabores" || normalizedMode === "mixto" || Boolean(controlSabores);
       const computedYield = normalizedType === "materia prima" ? normalizeNonNegativeNumber(rendimientoPorCompra) : 0;
       const computedScoops = shouldControlFlavors ? Number(pelotasPorUnidad) : 0;
-      if (!nombre || typeof nombre !== "string" || !normalizedType || isNaN(computedStockMin) || (normalizedType !== "materia prima" && isNaN(computedPrecio))) {
-        return res.status(400).json({ error: "Campos invÃ¡lidos. nombre, tipo y stockMin son obligatorios. Precio de venta es obligatorio para producto terminado y productos." });
+      if (typeof nombre !== "string" || !nombre.trim() || !normalizedType || !Number.isFinite(computedStockMin) || computedStockMin < 0) {
+        return res.status(400).json({ error: "Revisá el nombre, el tipo y el stock mínimo del producto." });
+      }
+      if (normalizedType !== "materia prima" && (!Number.isFinite(computedPrecio) || computedPrecio < 0)) {
+        return res.status(400).json({ error: "Indicá un precio de venta válido, mayor o igual a cero." });
       }
 
       if (normalizedType !== "materia prima" && !normalizedMode) {
@@ -66,7 +72,7 @@ function createProductHandlers({
         return res.status(400).json({ error: "Materia prima necesita una mediciÃ³n." });
       }
 
-      if (normalizedType === "materia prima" && (Number.isNaN(computedYield) || computedYield <= 0)) {
+      if (normalizedType === "materia prima" && (!Number.isFinite(computedYield) || computedYield <= 0)) {
         return res.status(400).json({ error: "La materia prima debe indicar cuÃ¡ntas porciones rinde cada unidad comprada." });
       }
 
@@ -78,9 +84,10 @@ function createProductHandlers({
         if ((normalizedMode === "receta" || normalizedMode === "mixto") && !hasRecipeIngredients) {
           return res.status(400).json({ error: "Producto terminado necesita ingredientes." });
         }
-        const invalidIngredient = ingredientes.find(ing => !ing || !ing.nombre || typeof ing.nombre !== "string" || isNaN(Number(ing.cantidad)) || Number(ing.cantidad) <= 0);
+        const invalidIngredient = ingredientes.some(ing => !ing || typeof ing.nombre !== "string" || !ing.nombre.trim()
+          || !Number.isFinite(Number(ing.cantidad)) || Number(ing.cantidad) <= 0);
         if (invalidIngredient) {
-          return res.status(400).json({ error: "Cada ingrediente debe tener nombre y cantidad vÃ¡lidos." });
+          return res.status(400).json({ error: "Cada ingrediente debe tener nombre y cantidad válidos." });
         }
         const invalidIngredientSource = ingredientes.find(ing => {
           const sourceProduct = (ing.id !== undefined && ing.id !== null)
@@ -164,7 +171,33 @@ function createProductHandlers({
       const exactDuplicate = productos.find(p => productIdentityKey(p) === newProductKey);
       const editingProduct = findProductoByIdOrName({ id: originalId, nombre: originalName });
 
+      // Keep leading zeros. A revision guard prevents simultaneous assignments on two tills.
+      const rawCode = req.body.barcode === undefined ? editingProduct?.barcode ?? "" : req.body.barcode;
+      if (typeof rawCode !== "string" || !/^[A-Za-z0-9./+%$ -]{0,64}$/.test(rawCode.trim())) {
+        return res.status(400).json({ error: "Código inválido. Usá hasta 64 caracteres de código de barras." });
+      }
+      const barcode = rawCode.trim().toUpperCase();
+      // UPC-A may be read as EAN-13 by a phone.
+      const canonical = value => String(value || "").replace(/^0(?=\d{12}$)/, "");
+      if (barcode && productos.some(p => p !== editingProduct && canonical(p.barcode) === canonical(barcode))) {
+        return res.status(409).json({ error: "Este código ya pertenece a otro producto." });
+      }
+      const persist = data => commitBatch([
+        revision(),
+        { type: editingProduct ? "set" : "create", collection: collections.productos, id: data.id, data: { ...data, barcode } }
+      ]);
       if (editingProduct) {
+        const sameId = value => String(value) === String(editingProduct.id);
+        if (normalizedIngredientes?.some(ing => sameId(ing.id))) {
+          return res.status(400).json({ error: "Un producto no puede ser ingrediente de su propia receta." });
+        }
+        if (!["materia-prima", "directo", "preparacion-interna"].includes(normalizedMode)
+          && productos.some(p => Array.isArray(p.ingredientes) && p.ingredientes.some(i => i && sameId(i.id)))) {
+          return res.status(400).json({ error: "Quitá este ingrediente de las recetas antes de cambiar su modo de control." });
+        }
+        if (normalizedType !== "materia prima" && [...getSabores(), ...getToppings(), ...getSalsas()].some(o => sameId(o.materiaPrimaId))) {
+          return res.status(400).json({ error: "No podés cambiar el tipo de una materia prima vinculada." });
+        }
         if (exactDuplicate && String(exactDuplicate.id) !== String(editingProduct.id)) {
           return res.status(400).json({ error: "Ya existe un producto idÃ©ntico con las mismas caracterÃ­sticas." });
         }
@@ -178,7 +211,8 @@ function createProductHandlers({
         editingProduct.controlSabores = newProductData.controlSabores;
         editingProduct.rendimientoPorCompra = newProductData.rendimientoPorCompra;
         editingProduct.pelotasPorUnidad = newProductData.pelotasPorUnidad;
-        await saveRecord(collections.productos, editingProduct);
+        editingProduct.barcode = barcode;
+        await persist(editingProduct);
         return res.status(200).json({ message: "Producto actualizado.", producto: editingProduct });
       }
 
@@ -187,11 +221,11 @@ function createProductHandlers({
       }
 
       const producto = {
-        ...newProductData,
+        ...newProductData, barcode,
         id: createDocId(collections.productos)
       };
       productos.push(producto);
-      await saveRecord(collections.productos, producto);
+      await persist(producto);
       res.status(201).json({ message: "Producto creado.", producto });
     }));
 
@@ -201,7 +235,8 @@ function createProductHandlers({
     }));
 
     app.delete("/productos/:id", asyncHandler(async (req, res) => {
-      await hydrateStore();
+      await hydrateStore(["catalogRevision"], { forceRefresh: true });
+      await hydrateStore(null, { forceRefresh: true });
       const { id } = req.params;
       const productos = getProductos();
       const producto = productos.find(p => String(p.id) === String(id));
@@ -209,6 +244,10 @@ function createProductHandlers({
         return res.status(404).json({ error: "Producto no encontrado." });
       }
 
+      const usedInRecipe = productos.some(p => p !== producto && Array.isArray(p.ingredientes)
+        && p.ingredientes.some(i => i && (i.id != null ? String(i.id) === String(id)
+          : String(i.nombre || "").trim().toLowerCase() === producto.nombre.trim().toLowerCase())));
+      if (usedInRecipe) return res.status(400).json({ error: "Quitá el ingrediente de las recetas antes de eliminarlo." });
       const hasPurchase = getCompras().some(compra => Array.isArray(compra.items) && compra.items.some(item => String(item.id) === String(id)));
       const hasSale = getVentas().some(venta => Array.isArray(venta.items) && venta.items.some(item => String(item.id) === String(id) || (Array.isArray(item.ingredientes) && item.ingredientes.some(ingredient => String(ingredient.id) === String(id))) || (Array.isArray(item.componentes) && item.componentes.some(component => String(component.id) === String(id))) || (Array.isArray(item.sabores) && item.sabores.some(flavor => String(flavor.materiaPrimaId) === String(id))) || (Array.isArray(item.adicionales) && item.adicionales.some(adicional => String(adicional.materiaPrimaId) === String(id)))));
       const hasInventoryMovement = getInventoryMovements().some(movement => String(movement.productoId) === String(id));
@@ -219,8 +258,8 @@ function createProductHandlers({
         return res.status(400).json({ error: "No se puede eliminar un producto con movimientos vinculados." });
       }
 
+      await commitBatch([revision(), { type: "delete", collection: collections.productos, id }]);
       setProductos(productos.filter(p => String(p.id) !== String(id)));
-      await deleteRecord(collections.productos, id);
       res.json({ message: "Producto eliminado con Ã©xito." });
     }));
   }

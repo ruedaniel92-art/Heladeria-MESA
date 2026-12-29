@@ -8,7 +8,7 @@ function createFundHandlers({
   app,
   asyncHandler,
   collections,
-  createDocId,
+  commitBatch,
   getCurrentFundSettings,
   getFundTransfers,
   hydrateStore,
@@ -45,6 +45,11 @@ function createFundHandlers({
       }
 
       const currentSettings = getCurrentFundSettings();
+      const closureHours = req.body?.closureHours ?? currentSettings.closureHours ?? 48;
+      if (![0, 24, 48, 72].includes(closureHours)) return res.status(400).json({ error: "Plazo de cierre inválido." });
+      if (closureHours !== currentSettings.closureHours && req.authUser.role !== "admin") {
+        return res.status(403).json({ error: "Solo Administración puede cambiar el plazo de cierre." });
+      }
       const cardRate = req.body?.cardRate ?? currentSettings.cardRate ?? 0;
       if (typeof cardRate !== "number" || !Number.isFinite(cardRate) || cardRate < 0 || cardRate > 100 || Number(cardRate.toFixed(2)) !== cardRate) {
         return res.status(400).json({ error: "Revisa el porcentaje de comisión del POS." });
@@ -57,6 +62,7 @@ function createFundHandlers({
         openingBankBalance,
         minimumCashReserve,
         cardRate,
+        closureHours,
         createdAt: currentSettings.createdAt || now,
         updatedAt: now
       };
@@ -67,8 +73,7 @@ function createFundHandlers({
     }));
 
     app.post("/efectivo/traslados", asyncHandler(async (req, res) => {
-      await hydrateStore([collections.fundTransfers]);
-      const fundTransfers = getFundTransfers();
+      const operationId = req.body?.operationId;
       const fromAccount = normalizeFundAccount(req.body?.fromAccount);
       const toAccount = normalizeFundAccount(req.body?.toAccount);
       const amount = Number(req.body?.amount);
@@ -90,22 +95,41 @@ function createFundHandlers({
         return res.status(400).json({ error: "La fecha del traslado no es válida." });
       }
 
-      const now = new Date().toISOString();
-      const transfer = {
-        id: createDocId(collections.fundTransfers),
-        fromAccount,
-        toAccount,
-        amount,
-        fecha: transferDate.toISOString(),
+      if (typeof operationId !== "string" || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(operationId)) {
+        return res.status(400).json({ error: "Falta el identificador de traslado. Actualizá la página." });
+      }
+      const id = "transfer-" + operationId.toLowerCase();
+      const details = {
+        fromAccount, toAccount, amount,
         description: description || `Traslado de ${fromAccount} a ${toAccount}`,
-        reference: reference || null,
-        note: note || null,
-        createdAt: now,
-        updatedAt: now
+        reference: reference || null, note: note || null
       };
-
-      fundTransfers.push(transfer);
-      await saveRecord(collections.fundTransfers, transfer);
+      const requestedDate = req.body.fecha ? transferDate.toISOString() : null;
+      const fingerprint = require("node:crypto").createHash("sha256")
+        .update(JSON.stringify(["transfer-v1",req.authUser.id,requestedDate,details])).digest("hex");
+      const replay = prior => {
+        if (prior.fingerprint !== fingerprint) {
+          return res.status(409).json({ error: "El traslado ya se registró con otros datos. Revisá el historial." });
+        }
+        return res.json({ message:"Traslado ya registrado.", transfer:prior });
+      };
+      const lookup = async () => {
+        await hydrateStore([collections.fundTransfers], { forceRefresh:true });
+        return getFundTransfers().find(t => t.id === id);
+      };
+      const prior = await lookup();
+      if (prior) return replay(prior);
+      const now = new Date().toISOString();
+      const transfer = { id, ...details, fecha:transferDate.toISOString(), fingerprint, createdAt:now, updatedAt:now };
+      try {
+        await commitBatch([{ type:"create", collection:collections.fundTransfers, id, data:transfer }]);
+      } catch (error) {
+        if (error.status === 409) {
+          const existing = await lookup();
+          if (existing) return replay(existing);
+        }
+        throw error;
+      }
       res.status(201).json({ message: "Traslado de fondos registrado correctamente.", transfer });
     }));
   }

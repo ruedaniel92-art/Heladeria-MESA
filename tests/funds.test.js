@@ -40,6 +40,7 @@ module.exports = [
               fromAccount: "efectivo",
               toAccount: "banco",
               amount: 40,
+              operationId: require("node:crypto").randomUUID(),
               fecha: "2026-04-28",
               reference: "DEP-001"
             })
