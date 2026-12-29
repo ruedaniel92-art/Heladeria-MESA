@@ -1,3 +1,5 @@
+    import { submitSale, saleReserve, closureStatus, watchClosures } from './modules/closures.js';
+    import { installScanner } from './modules/scanner.js';
     import { setupDailySales } from './modules/daily-sales.js';
     import { setupOpening, renderOpeningReview } from './modules/opening.js';
     import { businessDate } from './core/business-date.js';
@@ -952,11 +954,11 @@
       },
       {
         id: 'operacion',
-        label: 'Operacion',
+        label: 'Operación',
         items: [
           { label: 'Ventas', moduleName: 'ventas', subroute: 'new', subroutes: ['new', 'registro'] },
           { label: 'Compras', moduleName: 'compras', subroute: 'new', subroutes: ['new', 'registro'] },
-          { label: 'Produccion', moduleName: 'inventario', subroute: 'production' }
+          { label: 'Producción', moduleName: 'inventario', subroute: 'production' }
         ]
       },
       {
@@ -985,7 +987,7 @@
       },
       {
         id: 'catalogos',
-        label: 'Catalogos',
+        label: 'Catálogos',
         items: [
           { label: 'Productos', moduleName: 'ingreso', subroute: '' },
           { label: 'Sabores', moduleName: 'sabores', subroute: 'flavors' },
@@ -1175,7 +1177,7 @@
       const subrouteSelector = subroute
         ? `[data-dashboard-tab="${subroute}"], [data-tab="${subroute}"], [data-sale-tab="${subroute}"], [data-payment-tab="${subroute}"], [data-fund-tab="${subroute}"], [data-flavor-module-tab="${subroute}"], [data-inventory-tab="${subroute}"]`
         : '';
-      const subrouteButton = subrouteSelector ? document.querySelector(`#module-${moduleName} ${subrouteSelector}`) : null;
+      const subrouteButton = subrouteSelector ? document.getElementById(`module-${moduleName}`)?.querySelector(subrouteSelector) : null;
       const subrouteLabel = subrouteButton ? subrouteButton.textContent.trim() : '';
       document.title = subrouteLabel ? `${moduleLabel} - ${subrouteLabel} | Heladeria MESA` : `${moduleLabel} | Heladeria MESA`;
     }
@@ -1312,7 +1314,7 @@
       }
 
       const environment = state.runtimeEnvironment || { mode: 'unknown', label: 'Detectando entorno...' };
-      environmentIndicator.textContent = environment.label || 'Detectando entorno...';
+      environmentIndicator.textContent = environment.mode === 'production' ? 'PRODUCCIÓN' : environment.label || 'Detectando entorno...';
       environmentIndicator.classList.toggle('is-test', environment.mode === 'test');
       environmentIndicator.classList.toggle('is-production', environment.mode === 'production');
       environmentIndicator.classList.toggle('is-loading', !['test', 'production'].includes(environment.mode));
@@ -1344,7 +1346,7 @@
       document.body.classList.toggle('theme-dark', nextTheme === 'dark');
       if (themeToggleButton) {
         const isDark = nextTheme === 'dark';
-        themeToggleButton.textContent = isDark ? '☀' : '🌙';
+        themeToggleButton.textContent = isDark ? 'Usar tema claro' : 'Usar tema oscuro';
         themeToggleButton.setAttribute('aria-pressed', isDark ? 'true' : 'false');
         themeToggleButton.setAttribute('aria-label', isDark ? 'Activar modo claro' : 'Activar modo oscuro');
         themeToggleButton.setAttribute('title', isDark ? 'Modo claro' : 'Modo oscuro');
@@ -1374,7 +1376,12 @@
       }
 
       const container = getToastContainer();
+      if (type === 'scan') container.querySelector('[data-reader]')?.remove();
       const toast = document.createElement('div');
+      if (type === 'scan') {
+        toast.dataset.reader = 'true';
+        toast.setAttribute('role','status');
+      }
       toast.className = `toast-notification ${type === 'error' ? 'error' : 'success'}`;
       toast.textContent = content;
       container.appendChild(toast);
@@ -1446,8 +1453,6 @@
       getSavedAuthToken,
       getSavedAuthUser
     });
-
-    let hasShownBackendReadyToast = false;
 
     const {
       setAuthStatus,
@@ -1911,13 +1916,13 @@
       findSaleExtraCatalogItem,
       formatCurrency,
       getPurchaseLinkedTargets,
-      getActiveBucketForFlavorId,
-      getActiveSauceControlForSauceId,
-      getActiveToppingControlForToppingId,
-      getSauceAvailableStock,
+      getActiveBucketForFlavorId: id => getActiveBucketForFlavorId(id) || saleReserve(state.bucketControls,'saborId',id),
+      getActiveSauceControlForSauceId: id => getActiveSauceControlForSauceId(id) || saleReserve(state.sauceControls,'sauceId',id),
+      getActiveToppingControlForToppingId: id => getActiveToppingControlForToppingId(id) || saleReserve(state.toppingControls,'toppingId',id),
+      getSauceAvailableStock: id => getSauceAvailableStock(id) + saleReserve(state.sauceControls,'sauceId',id),
       getSauceById,
       getSauceByName,
-      getToppingAvailableStock,
+      getToppingAvailableStock: id => getToppingAvailableStock(id) + saleReserve(state.toppingControls,'toppingId',id),
       getToppingById,
       getToppingByName,
       initializeSearchableProductPickers,
@@ -2472,7 +2477,7 @@
       }
       resetProductFormState();
       closeProductModalPanel();
-      setProductStatus('Los productos se cargan automáticamente desde tu backend.');
+      setProductStatus('Buscá por nombre para consultar o editar un producto.');
     }
 
     function getMateriaPrimaProducts() {
@@ -2795,6 +2800,11 @@
           }
         }
       }
+      const [controls, fieldName] = field === 'flavorId' ? [state.bucketControls,'saborId']
+        : field === 'toppingId' ? [state.toppingControls,'toppingId'] : [state.sauceControls,'sauceId'];
+      for (const c of controls) {
+        if (c[fieldName] === id && c.cierreDefinitivoDesde) consumed += Math.max(0, c.rendimientoTeorico - c.porcionesVendidas);
+      }
       return consumed;
     }
 
@@ -2942,7 +2952,7 @@
     function buildToppingOptions(selectedId = '') {
       const availableToppings = state.toppings.filter(topping => {
         const isSelected = String(topping.id) === String(selectedId);
-        return (hasToppingAvailableStock(topping.id) && getActiveToppingControlForToppingId(topping.id)) || isSelected;
+        return (hasToppingAvailableStock(topping.id) && getActiveToppingControlForToppingId(topping.id)) || saleReserve(state.toppingControls, 'toppingId', topping.id) || isSelected;
       });
       if (!availableToppings.length) {
         return '<option value="">No hay toppings abiertos con stock</option>';
@@ -2961,7 +2971,7 @@
     function buildSauceOptions(selectedId = '') {
       const availableSauces = state.sauces.filter(sauce => {
         const isSelected = String(sauce.id) === String(selectedId);
-        return (hasSauceAvailableStock(sauce.id) && getActiveSauceControlForSauceId(sauce.id)) || isSelected;
+        return (hasSauceAvailableStock(sauce.id) && getActiveSauceControlForSauceId(sauce.id)) || saleReserve(state.sauceControls, 'sauceId', sauce.id) || isSelected;
       });
       if (!availableSauces.length) {
         return '<option value="">No hay salsas abiertas con stock</option>';
@@ -3514,7 +3524,7 @@
         sectionKicker.textContent = activeSection?.label || '';
       }
       if (sectionTitle) {
-        sectionTitle.textContent = activeItem?.label || activeSection?.label || 'Dashboard';
+        sectionTitle.textContent = activeSection?.label || activeItem?.label || 'Dashboard';
       }
 
       if (sectionNav) {
@@ -3527,6 +3537,7 @@
           const button = document.createElement('button');
           button.type = 'button';
           button.className = 'section-nav-tab';
+          button.dataset.section = section.id;
           button.textContent = section.label;
           setRouteButtonState(button, section.id === activeSection?.id);
           button.addEventListener('click', () => {
@@ -4806,7 +4817,7 @@
       const totalAmount = calculatePurchaseTotalAmount();
       const formattedTotal = formatCurrency(totalAmount);
       purchaseInfo.innerHTML = `
-        <strong>${rows.length} productos</strong> · Total estimado: ${formattedTotal}
+        <strong>${rows.length} ${rows.length === 1 ? 'producto' : 'productos'}</strong> · Total estimado: ${formattedTotal}
       `;
       if (purchaseTotal) {
         purchaseTotal.textContent = formattedTotal;
@@ -4819,16 +4830,16 @@
 
       purchaseDueDateField.classList.toggle('field-hidden', paymentType !== 'credito');
       if (paymentType === 'contado') {
-        const selectedMethod = cashMethodInput.value || 'sin método';
+        const selectedMethod = cashMethodInput.value;
         openCajaButton.classList.remove('field-hidden');
         purchasePaymentSummary.textContent = selectedMethod === 'mixto'
-          ? 'Contado activo: mixto. Define el desglose en CAJA y pulsa Guardar.'
-          : `Contado activo: ${selectedMethod}. Abre CAJA para cuadre de salida.`;
+          ? 'Abrí Caja para indicar el monto de cada medio de pago.'
+          : selectedMethod ? `Medio de pago · ${selectedMethod}. Revisá el pago en Caja.` : 'Abrí Caja para elegir cómo se pagó la compra.';
       } else {
         openCajaButton.classList.add('field-hidden');
         purchaseCajaFloat.classList.add('field-hidden');
         purchaseCajaBackdrop?.classList.add('field-hidden');
-        purchasePaymentSummary.textContent = 'Compra a crédito: define fecha de vencimiento.';
+        purchasePaymentSummary.textContent = 'Indicá la fecha de vencimiento del crédito.';
       }
       updateCashReferenceVisibility();
       updateCashReconciliation();
@@ -4966,12 +4977,21 @@
       return `<span class="status-chip ${chipClass}">${escapeHtml(getCostStateLabel(normalized))}</span>`;
     }
 
+    function setupControlTable(container, options) {
+      const table = container.querySelector('table');
+      table.classList.add('control-table');
+      const labels = [...table.querySelectorAll('th')].map(header => header.textContent.trim());
+      for (const row of table.tBodies[0].rows) {
+        for (const cell of row.cells) cell.dataset.label = labels[cell.cellIndex];
+      }
+      syncDynamicTableExport(container, options);
+    }
+
     function buildControlCloseFields(control, controlKind) {
       const safeId = escapeHtml(String(control?.id || ''));
-      const soldPortions = Number(control?.porcionesVendidas || 0);
       return `
         <div class="table-inline-fields" data-control-close-kind="${escapeHtml(controlKind)}" data-control-id="${safeId}">
-          <button type="button" class="secondary-btn icon-leading-btn icon-close" data-control-close-submit="${safeId}" data-control-close-yield="${escapeHtml(String(soldPortions || 0))}">Cerrar</button>
+          <button type="button" class="secondary-btn icon-leading-btn icon-close" data-control-close-submit="${safeId}">Cerrar</button>
         </div>
       `;
     }
@@ -6681,7 +6701,7 @@
       const filteredProducts = state.productos.filter(producto => {
         if (!searchTerm) return true;
         const searchableText = [
-          producto.nombre,
+          producto.nombre, producto.barcode,
           renderInventoryModeLabel(producto),
           renderProductType(producto),
           producto.medida,
@@ -6741,7 +6761,7 @@
                   const locked = hasProductMovements(producto.id);
                   return `
                   <tr>
-                    <td>${escapeHtml(producto.nombre)}</td>
+                    <td>${escapeHtml(producto.nombre)}<small class="product-code">${escapeHtml(producto.barcode || "")}</small></td>
                     <td>${escapeHtml(renderInventoryModeLabel(producto))}</td>
                     <td>${producto.precio !== undefined && !Number.isNaN(Number(producto.precio)) ? formatCurrency(producto.precio) : 'N/A'}</td>
                     <td>${Number(producto.stockMin ?? producto.stockMinimo ?? 0)}</td>
@@ -6787,6 +6807,7 @@
       }
       editingProductId = producto.id;
       recipeRows.innerHTML = '';
+      document.getElementById('barcode').value = producto.barcode || '';
       document.getElementById('name').value = producto.nombre;
       priceInput.value = producto.precio !== undefined ? producto.precio : '';
       stockMinInput.value = producto.stockMin ?? producto.stockMinimo ?? 0;
@@ -7010,20 +7031,17 @@
       }).join('');
     }
 
-    async function closeSauceControl(controlId, { rendimientoReal, observacion = '' } = {}) {
+    async function closeSauceControl(controlId, { observacion = '' } = {}) {
       try {
         const response = await fetch(buildApiUrl(`/salsas-control/${encodeURIComponent(controlId)}/cerrar`), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ fechaCierre: new Date().toISOString(), rendimientoReal, observacion })
+          body: JSON.stringify({ observacion })
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || 'No se pudo cerrar el control de salsa/aderezo.');
         sauceControlStatus.textContent = result.message || 'Control de salsa/aderezo cerrado correctamente.';
         await fetchProductos();
-        await fetchInventoryMovements();
-        await fetchVentas();
-        await fetchSauceControls();
         renderSauceControls();
         refreshSaleExtraCatalogOptions();
         salesComposer?.refreshSaleLinesOptions?.();
@@ -7084,16 +7102,14 @@
               </tbody>
             </table>
           `;
-          syncDynamicTableExport(sauceControlActiveList, {
+          setupControlTable(sauceControlActiveList, {
             title: 'Controles activos de salsas',
             fileBase: 'controles-salsas-activos',
             sheetName: 'Salsas Activas'
           });
           sauceControlActiveList.querySelectorAll('[data-control-close-submit]').forEach(button => {
             button.addEventListener('click', async () => {
-              await closeSauceControl(button.dataset.controlCloseSubmit || button.getAttribute('data-control-close-submit'), {
-                rendimientoReal: Number(button.dataset.controlCloseYield || 0)
-              });
+              await closeSauceControl(button.dataset.controlCloseSubmit || button.getAttribute('data-control-close-submit'));
             });
           });
         }
@@ -7114,28 +7130,28 @@
                   <th>Cierre</th>
                   <th>Días abierto</th>
                   <th>Rend. teórico</th>
-                  <th>Rend. real</th>
-                  <th>Merma</th>
+                  <th>Porciones registradas</th>
+                  <th>Diferencia / costo por porción</th>
                 </tr>
               </thead>
               <tbody>
                 ${historyControls.map(control => `
                   <tr>
                     <td>${escapeHtml(control.sauceNombre || '')}</td>
-                    <td><span class="status-chip ${control.estado === 'abierto' ? 'pending' : 'overdue'}">${control.estado === 'abierto' ? 'Abierto' : 'Cerrado'}</span></td>
+                    <td>${closureStatus(control)}</td>
                     <td>${buildControlCostStatusChip(control.costoEstado)}</td>
                     <td>${formatDate(control.fechaApertura)}</td>
                     <td>${control.fechaCierre ? formatDate(control.fechaCierre) : 'Abierto'}</td>
                     <td>${getSauceControlDaysOpen(control)}</td>
                     <td>${escapeHtml(formatInventoryQuantity(control.rendimientoTeorico || 0))}</td>
                     <td>${escapeHtml(formatInventoryQuantity((control.rendimientoReal ?? control.porcionesVendidas) || 0))}</td>
-                    <td>${escapeHtml(formatInventoryQuantity(control.mermaReal || 0))}<br><small>${escapeHtml(formatCurrency((control.costoPorcionFinal ?? control.costoPorcionProvisional) || 0))}</small></td>
+                    <td>${control.mermaReal == null ? "—" : escapeHtml(formatInventoryQuantity(control.mermaReal))}<br><small>${escapeHtml(formatCurrency((control.costoPorcionFinal ?? control.costoPorcionProvisional) || 0))}</small></td>
                   </tr>
                 `).join('')}
               </tbody>
             </table>
           `;
-          syncDynamicTableExport(sauceControlHistoryList, {
+          setupControlTable(sauceControlHistoryList, {
             title: 'Historial de salsas y aderezos',
             fileBase: 'historial-salsas-aderezos',
             sheetName: 'Historial Salsas'
@@ -7154,20 +7170,17 @@
       return `${diff || 1} dia(s)`;
     }
 
-    async function closeToppingControl(controlId, { rendimientoReal, observacion = '' } = {}) {
+    async function closeToppingControl(controlId, { observacion = '' } = {}) {
       try {
         const response = await fetch(buildApiUrl(`/toppings-control/${encodeURIComponent(controlId)}/cerrar`), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ fechaCierre: new Date().toISOString(), rendimientoReal, observacion })
+          body: JSON.stringify({ observacion })
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || 'No se pudo cerrar el control de topping.');
         toppingControlStatus.textContent = result.message || 'Control de topping cerrado correctamente.';
         await fetchProductos();
-        await fetchInventoryMovements();
-        await fetchVentas();
-        await fetchToppingControls();
         renderToppingControls();
         refreshSaleExtraCatalogOptions();
         salesComposer?.refreshSaleLinesOptions?.();
@@ -7228,16 +7241,14 @@
               </tbody>
             </table>
           `;
-          syncDynamicTableExport(toppingControlActiveList, {
+          setupControlTable(toppingControlActiveList, {
             title: 'Controles activos de toppings',
             fileBase: 'controles-toppings-activos',
             sheetName: 'Toppings Activos'
           });
           toppingControlActiveList.querySelectorAll('[data-control-close-submit]').forEach(button => {
             button.addEventListener('click', async () => {
-              await closeToppingControl(button.dataset.controlCloseSubmit || button.getAttribute('data-control-close-submit'), {
-                rendimientoReal: Number(button.dataset.controlCloseYield || 0)
-              });
+              await closeToppingControl(button.dataset.controlCloseSubmit || button.getAttribute('data-control-close-submit'));
             });
           });
         }
@@ -7258,28 +7269,28 @@
                   <th>Cierre</th>
                   <th>Días abierto</th>
                   <th>Rend. teórico</th>
-                  <th>Rend. real</th>
-                  <th>Merma</th>
+                  <th>Porciones registradas</th>
+                  <th>Diferencia / costo por porción</th>
                 </tr>
               </thead>
               <tbody>
                 ${historyControls.map(control => `
                   <tr>
                     <td>${escapeHtml(control.toppingNombre || '')}</td>
-                    <td><span class="status-chip ${control.estado === 'abierto' ? 'pending' : 'overdue'}">${control.estado === 'abierto' ? 'Abierto' : 'Cerrado'}</span></td>
+                    <td>${closureStatus(control)}</td>
                     <td>${buildControlCostStatusChip(control.costoEstado)}</td>
                     <td>${formatDate(control.fechaApertura)}</td>
                     <td>${control.fechaCierre ? formatDate(control.fechaCierre) : 'Abierto'}</td>
                     <td>${getToppingControlDaysOpen(control)}</td>
                     <td>${escapeHtml(formatInventoryQuantity(control.rendimientoTeorico || 0))}</td>
                     <td>${escapeHtml(formatInventoryQuantity((control.rendimientoReal ?? control.porcionesVendidas) || 0))}</td>
-                    <td>${escapeHtml(formatInventoryQuantity(control.mermaReal || 0))}<br><small>${escapeHtml(formatCurrency((control.costoPorcionFinal ?? control.costoPorcionProvisional) || 0))}</small></td>
+                    <td>${control.mermaReal == null ? "—" : escapeHtml(formatInventoryQuantity(control.mermaReal))}<br><small>${escapeHtml(formatCurrency((control.costoPorcionFinal ?? control.costoPorcionProvisional) || 0))}</small></td>
                   </tr>
                 `).join('')}
               </tbody>
             </table>
           `;
-          syncDynamicTableExport(toppingControlHistoryList, {
+          setupControlTable(toppingControlHistoryList, {
             title: 'Historial de toppings',
             fileBase: 'historial-toppings',
             sheetName: 'Historial Toppings'
@@ -7298,20 +7309,17 @@
       return `${diff || 1} dia(s)`;
     }
 
-    async function closeBucketControl(bucketId, { rendimientoReal, observacion = '' } = {}) {
+    async function closeBucketControl(bucketId, { observacion = '' } = {}) {
       try {
         const response = await fetch(buildApiUrl(`/baldes-control/${encodeURIComponent(bucketId)}/cerrar`), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ fechaCierre: new Date().toISOString(), rendimientoReal, observacion })
+          body: JSON.stringify({ observacion })
         });
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || 'No se pudo cerrar el balde.');
         bucketStatus.textContent = result.message || 'Balde cerrado correctamente.';
         await fetchProductos();
-        await fetchInventoryMovements();
-        await fetchVentas();
-        await fetchBucketControls();
         renderBucketControls();
         salesComposer?.refreshSaleLinesOptions?.();
         salesComposer?.renderSaleInfo?.();
@@ -7366,16 +7374,14 @@
               </tbody>
             </table>
           `;
-          syncDynamicTableExport(bucketActiveList, {
+          setupControlTable(bucketActiveList, {
             title: 'Baldes activos',
             fileBase: 'baldes-activos',
             sheetName: 'Baldes Activos'
           });
           bucketActiveList.querySelectorAll('[data-control-close-submit]').forEach(button => {
             button.addEventListener('click', async () => {
-              await closeBucketControl(button.dataset.controlCloseSubmit || button.getAttribute('data-control-close-submit'), {
-                rendimientoReal: Number(button.dataset.controlCloseYield || 0)
-              });
+              await closeBucketControl(button.dataset.controlCloseSubmit || button.getAttribute('data-control-close-submit'));
             });
           });
         }
@@ -7396,28 +7402,28 @@
                   <th>Cierre</th>
                   <th>Días abierto</th>
                   <th>Rend. teórico</th>
-                  <th>Rend. real</th>
-                  <th>Merma</th>
+                  <th>Porciones registradas</th>
+                  <th>Diferencia / costo por porción</th>
                 </tr>
               </thead>
               <tbody>
                 ${historyBuckets.map(bucket => `
                   <tr>
                     <td>${escapeHtml(bucket.saborNombre || '')}</td>
-                    <td><span class="status-chip ${bucket.estado === 'abierto' ? 'pending' : 'overdue'}">${bucket.estado === 'abierto' ? 'Abierto' : 'Cerrado'}</span></td>
+                    <td>${closureStatus(bucket)}</td>
                     <td>${buildControlCostStatusChip(bucket.costoEstado)}</td>
                     <td>${formatDate(bucket.fechaApertura)}</td>
                     <td>${bucket.fechaCierre ? formatDate(bucket.fechaCierre) : 'Abierto'}</td>
                     <td>${getBucketDaysOpen(bucket)}</td>
                     <td>${escapeHtml(formatInventoryQuantity(bucket.rendimientoTeorico || 0))}</td>
                     <td>${escapeHtml(formatInventoryQuantity((bucket.rendimientoReal ?? bucket.porcionesVendidas) || 0))}</td>
-                    <td>${escapeHtml(formatInventoryQuantity(bucket.mermaReal || 0))}<br><small>${escapeHtml(formatCurrency((bucket.costoPorcionFinal ?? bucket.costoPorcionProvisional) || 0))}</small></td>
+                    <td>${bucket.mermaReal == null ? "—" : escapeHtml(formatInventoryQuantity(bucket.mermaReal))}<br><small>${escapeHtml(formatCurrency((bucket.costoPorcionFinal ?? bucket.costoPorcionProvisional) || 0))}</small></td>
                   </tr>
                 `).join('')}
               </tbody>
             </table>
           `;
-          syncDynamicTableExport(bucketHistoryList, {
+          setupControlTable(bucketHistoryList, {
             title: 'Historial de baldes',
             fileBase: 'historial-baldes',
             sheetName: 'Historial Baldes'
@@ -7493,6 +7499,24 @@
         console.error(error);
         state.sauceControls = [];
       }
+    }
+
+    async function refreshClosures() {
+      const user = state.auth.user;
+      if (canAccessSubroute('sabores', 'flavors')) await fetchBucketControls();
+      if (canAccessSubroute('sabores', 'toppings')) await fetchToppingControls();
+      if (canAccessSubroute('sabores', 'sauces')) await fetchSauceControls();
+      if (canAccessSubroute('ventas', 'registro')) await fetchVentas();
+      if (canAccessSubroute('inventario', 'kardex')) await fetchInventoryMovements();
+      if (user !== state.auth.user || !user) return;
+      renderBucketControls();
+      renderToppingControls();
+      renderSauceControls();
+      renderInventorySummary();
+      renderInventoryKardex();
+      renderSaleRegistro();
+      renderDashboard();
+      watchClosures(state, refreshClosures);
     }
 
     async function fetchBucketControls() {
@@ -7580,13 +7604,10 @@
           if (canAccessSubroute(moduleName, tab) || (alternateTab && canAccessSubroute(moduleName, alternateTab))) return load();
           state[key] = catalog[key] || (key === 'fundSettings' ? getDefaultFundSettings() : []);
         }));
+        watchClosures(state, refreshClosures);
         if (canSell) updateNextSaleDocumentNumber();
         populateSelects();
         renderInventario();
-        if (!hasShownBackendReadyToast) {
-          showSuccess('Backend conectado. Datos sincronizados.');
-          hasShownBackendReadyToast = true;
-        }
       } catch (error) {
         console.error(error);
         setProductStatus(`No se pudo obtener los productos. ${error.message}.`, { error: true });
@@ -7684,6 +7705,7 @@
 
       const precioValue = formData.get('price');
       const newProduct = {
+        barcode: formData.get('barcode').trim(),
         nombre: formData.get('name').trim(),
         precio: tipo === 'materia prima' ? undefined : Number(precioValue),
         tipo,
@@ -7758,6 +7780,7 @@
         closeProductModalPanel();
         setProductStatus(wasEditing ? 'Producto actualizado con éxito.' : 'Producto agregado con éxito.');
         await fetchProductos();
+        if (!wasEditing) resumeScan(newProduct.barcode.toUpperCase());
         showSuccess(wasEditing ? 'Producto actualizado con éxito.' : 'Producto agregado con éxito.');
       } catch (error) {
         console.error(error);
@@ -8385,10 +8408,7 @@
           return;
         }
 
-        const response = await fetch(buildApiUrl('/ventas'), {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
+        const { response, result } = await submitSale(buildApiUrl('/ventas'), {
             documento: documentValue,
             cliente: customerValue,
             fecha: dateValue,
@@ -8400,9 +8420,7 @@
             paymentReference: paymentTypeValue === 'contado' ? (cashPayload.paymentReference || null) : null,
             paymentBreakdown: paymentTypeValue === 'contado' ? (cashPayload.paymentBreakdown || null) : null,
             items
-          })
         });
-        const result = await response.json();
         if (response.status === 409) await fetchProductos();
         if (!response.ok) throw new Error(result.error || 'No se pudo registrar la venta.');
 
@@ -9164,6 +9182,11 @@
         try {
           fundTransferStatus.className = 'status';
           fundTransferStatus.textContent = 'Registrando traslado...';
+          const intent = new TextEncoder().encode(JSON.stringify([state.auth.user.id, payload]));
+          const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', intent));
+          const key = 'mesa-transfer-v1-' + Array.from(bytes, b => b.toString(16).padStart(2,'0')).join('');
+          payload.operationId = sessionStorage.getItem(key) || crypto.randomUUID();
+          sessionStorage.setItem(key, payload.operationId);
           const response = await fetch(buildApiUrl('/efectivo/traslados'), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -9172,6 +9195,7 @@
           if (!response.ok) {
             throw new Error(await buildApiError(response, 'No se pudo registrar el traslado de fondos.'));
           }
+          sessionStorage.removeItem(key);
           fundTransferForm.reset();
           fundTransferDateInput.value = getTodayInputValue();
           await fetchFundTransfers();
@@ -9216,6 +9240,7 @@
               openingCashBalance,
               openingBankBalance,
               minimumCashReserve,
+              ...(state.auth.user?.role === 'admin' ? { closureHours: Number(document.getElementById('closure-hours').value) } : {}),
               cardRate: Number(document.getElementById('fund-card-rate').value || 0)
             })
           });
@@ -9260,6 +9285,8 @@
     resetPaymentCategoryForm();
     resetInventoryMovementForms();
     bindMoneyNormalization();
+    const resumeScan = installScanner({ state, setActiveTab, canAccessModule, syncSearchablePickerTrigger, productUsesFlavors, productUsesFreeComponents, showSuccess, showScan: message => renderToast(message, 'scan', 1800), showError });
+    saleDateInput.addEventListener('change', () => salesComposer.refreshSaleLinesOptions());
     setupDailySales({ buildApiUrl, escapeHtml, refresh: async () => {
       await fetchProductos();
       renderSaleRegistro();
