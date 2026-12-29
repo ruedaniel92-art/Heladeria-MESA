@@ -525,6 +525,7 @@ function getDefaultFundSettings() {
     openingCashBalance: 0,
     openingBankBalance: 0,
     minimumCashReserve: 0,
+    cardRate: 0,
     createdAt: null,
     updatedAt: null
   };
@@ -813,6 +814,8 @@ const { registerPurchaseRoutes } = createPurchaseHandlers({
 
 registerPurchaseRoutes();
 const { registerSalesRoutes } = createSalesHandlers({
+  getCurrentFundSettings,
+  requirePermission,
   app,
   asyncHandler,
   buildNextDocumentNumber,

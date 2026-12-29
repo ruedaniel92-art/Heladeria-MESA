@@ -1,3 +1,9 @@
+function validMoney(raw, amount) {
+  return (typeof raw === "number" || (typeof raw === "string" && /^\d+(?:\.\d{1,2})?$/.test(raw.trim())))
+    && Number.isFinite(amount) && amount >= 0 && Number.isSafeInteger(Math.round(amount * 100))
+    && Math.round(amount * 100) / 100 === amount;
+}
+
 function createFundHandlers({
   app,
   asyncHandler,
@@ -26,17 +32,23 @@ function createFundHandlers({
     }));
 
     app.post("/efectivo/configuracion", asyncHandler(async (req, res) => {
-      await hydrateStore([collections.fundSettings]);
+      await hydrateStore([collections.fundSettings], { forceRefresh: true });
 
       const openingCashBalance = normalizeNonNegativeAmount(req.body?.openingCashBalance);
       const openingBankBalance = normalizeNonNegativeAmount(req.body?.openingBankBalance);
       const minimumCashReserve = normalizeNonNegativeAmount(req.body?.minimumCashReserve);
 
-      if (openingCashBalance === null || openingBankBalance === null || minimumCashReserve === null) {
-        return res.status(400).json({ error: "Los saldos iniciales y el fondo mÃ­nimo deben ser nÃºmeros mayores o iguales a cero." });
+      if (!validMoney(req.body?.openingCashBalance, openingCashBalance)
+        || !validMoney(req.body?.openingBankBalance, openingBankBalance)
+        || !validMoney(req.body?.minimumCashReserve, minimumCashReserve)) {
+        return res.status(400).json({ error: "Los saldos iniciales y el fondo mínimo deben ser números no negativos con hasta dos decimales." });
       }
 
       const currentSettings = getCurrentFundSettings();
+      const cardRate = req.body?.cardRate ?? currentSettings.cardRate ?? 0;
+      if (typeof cardRate !== "number" || !Number.isFinite(cardRate) || cardRate < 0 || cardRate > 100 || Number(cardRate.toFixed(2)) !== cardRate) {
+        return res.status(400).json({ error: "Revisa el porcentaje de comisión del POS." });
+      }
       const now = new Date().toISOString();
       const nextSettings = {
         ...currentSettings,
@@ -44,13 +56,14 @@ function createFundHandlers({
         openingCashBalance,
         openingBankBalance,
         minimumCashReserve,
+        cardRate,
         createdAt: currentSettings.createdAt || now,
         updatedAt: now
       };
 
       setFundSettings([nextSettings]);
       await saveRecord(collections.fundSettings, nextSettings);
-      res.json({ message: "ConfiguraciÃ³n de efectivo y bancos guardada correctamente.", settings: nextSettings });
+      res.json({ message: "Configuración de efectivo y bancos guardada correctamente.", settings: nextSettings });
     }));
 
     app.post("/efectivo/traslados", asyncHandler(async (req, res) => {
@@ -65,16 +78,16 @@ function createFundHandlers({
       const note = String(req.body?.note || "").trim();
 
       if (!fromAccount || !toAccount) {
-        return res.status(400).json({ error: "Debes seleccionar una cuenta origen y una cuenta destino vÃ¡lidas." });
+        return res.status(400).json({ error: "Debes seleccionar una cuenta origen y una cuenta destino válidas." });
       }
       if (fromAccount === toAccount) {
         return res.status(400).json({ error: "El origen y el destino del traslado deben ser distintos." });
       }
-      if (Number.isNaN(amount) || amount <= 0) {
-        return res.status(400).json({ error: "El monto del traslado debe ser mayor a cero." });
+      if (!validMoney(req.body?.amount, amount) || amount <= 0) {
+        return res.status(400).json({ error: "El monto del traslado debe ser mayor a cero y tener hasta dos decimales." });
       }
       if (Number.isNaN(transferDate.getTime())) {
-        return res.status(400).json({ error: "La fecha del traslado no es vÃ¡lida." });
+        return res.status(400).json({ error: "La fecha del traslado no es válida." });
       }
 
       const now = new Date().toISOString();

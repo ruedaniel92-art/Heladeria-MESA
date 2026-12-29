@@ -1,3 +1,5 @@
+const { dailySheet, prepareDaily } = require("./shared/daily-sales");
+const { dayOf, refreshSales, revisionWrite, paymentDetails } = require("./shared/shift");
 const { invoicePayment } = require("./shared/invoice-payment");
 const { saleConsumption } = require("./shared/sale-consumption");
 const { planStockLayers } = require("./shared/stock-layers");
@@ -36,7 +38,8 @@ function createSalesHandlers({
   getInventoryMovements,
   hydrateStore,
   normalizeFlavorName,
-  saveRecord
+  getCurrentFundSettings,
+  requirePermission
 }) {
   function isCancelledSale(venta) {
     return isCancelledRecord(venta);
@@ -126,7 +129,25 @@ function createSalesHandlers({
       });
     }));
 
-    app.post("/ventas", asyncHandler(async (req, res) => {
+    const dailyPermissions = [requirePermission("ventas", "new"), requirePermission("ventas", "registro")];
+    const dailyCatalog = [collections.productos, collections.sabores, collections.toppings, collections.salsas];
+    function sheet(date) {
+      return dailySheet(date, getVentas(), getProductos(), {
+        sabor: getSabores(), topping: getToppings(), salsa: getSalsas()
+      }, getCurrentFundSettings().cardRate);
+    }
+    app.get("/ventas/diaria", ...dailyPermissions, asyncHandler(async (req, res) => {
+      await hydrateStore([...dailyCatalog, collections.ventas, collections.fundSettings], { forceRefresh: true });
+      res.set("Cache-Control", "no-store").json(sheet(req.query.fecha));
+    }));
+    app.post("/ventas/diaria", ...dailyPermissions, asyncHandler((req, res) => registerSale(req, res, true)));
+    app.post("/ventas", asyncHandler((req, res) => registerSale(req, res, false)));
+
+    async function registerSale(req, res, daily) {
+      await refreshSales(hydrateStore, collections);
+      if (daily) await hydrateStore([...dailyCatalog, collections.baldesControl, collections.toppingControls,
+        collections.sauceControls, collections.inventoryMovements, collections.compras], { forceRefresh: true });
+      const payload = daily ? prepareDaily(req.body, sheet(req.body?.date)) : req.body || {};
       await hydrateStore();
       const productos = getProductos();
       const ventas = getVentas();
@@ -137,7 +158,7 @@ function createSalesHandlers({
       const toppingControls = getToppingControls();
       const sauceControls = getSauceControls();
 
-      const { documento, cliente, fecha, items, id, nombre, cantidad, precio, paymentType, paymentMethod, dueDate, cashReceived, cashChange, paymentReference } = req.body || {};
+      const { documento, cliente, fecha, items, id, nombre, cantidad, precio, paymentType, paymentMethod, dueDate, cashReceived, cashChange, paymentReference } = payload;
       const invoiceItems = Array.isArray(items)
         ? items
         : (id || nombre || cantidad !== undefined || precio !== undefined)
@@ -206,11 +227,12 @@ function createSalesHandlers({
         const itemAdicionales = Array.isArray(item.adicionales) ? item.adicionales : [];
         const itemComponentes = Array.isArray(item.componentes) ? item.componentes : [];
 
-        if ((!itemId && !itemNombre) || !Number.isFinite(itemCantidad) || itemCantidad <= 0 || !Number.isFinite(itemPrecio) || itemPrecio < 0) {
+        const onlyAddons = daily && item.dailyAddons === true;
+        if (!onlyAddons && ((!itemId && !itemNombre) || !Number.isFinite(itemCantidad) || itemCantidad <= 0 || !Number.isFinite(itemPrecio) || itemPrecio < 0)) {
           return null;
         }
 
-        const producto = itemId
+        const producto = onlyAddons ? { id: "diaria/adicionales", nombre: "Adicionales del día" } : itemId
           ? productos.find(p => String(p.id) === itemId)
           : productos.find(p => p.nombre.toLowerCase() === itemNombre.toLowerCase());
 
@@ -218,8 +240,8 @@ function createSalesHandlers({
           return null;
         }
 
-        const inventoryMode = getProductInventoryMode(producto);
-        if (!["directo", "preparacion-interna", "helado-sabores", "mixto", "personalizado", "receta"].includes(inventoryMode)) {
+        const inventoryMode = onlyAddons ? "adicionales" : getProductInventoryMode(producto);
+        if (!onlyAddons && !["directo", "preparacion-interna", "helado-sabores", "mixto", "personalizado", "receta"].includes(inventoryMode)) {
           saleValidationError = "Selecciona un producto de venta. Las materias primas solo se usan como ingredientes o extras.";
           return null;
         }
@@ -769,6 +791,9 @@ function createSalesHandlers({
         return res.status(400).json({ error: "El monto recibido debe cubrir el total de la factura." });
       }
 
+      const settlement = normalizedPaymentType === "contado"
+        ? paymentDetails(normalizedPaymentMethod, totalFactura, normalizedCashReceived, payload.paymentBreakdown, getCurrentFundSettings().cardRate)
+        : {};
       const layers = planStockLayers({ products: productos, movements: getInventoryMovements(),
         targets: [...getSabores(), ...getToppings(), ...getSalsas()],
         sales: getVentas(), purchases: getCompras(), collection: collections.inventoryMovements });
@@ -777,6 +802,14 @@ function createSalesHandlers({
       const availability = { flavorId: getFlavorAvailableStock, toppingId: getToppingAvailableStock, sauceId: getSauceAvailableStock };
       for (const { productId, quantity, link } of saleConsumption(validatedItems)) {
         if (link) {
+          if (daily) {
+            const lookup = { flavorId: getActiveBucketForFlavor, toppingId: getActiveToppingControlForTopping,
+              sauceId: getActiveSauceControlForSauce };
+            const control = lookup[link.field](link.id);
+            if (!control || dayOf(control.fechaApertura) > fecha) {
+              return res.status(409).json({ error: "El control abierto no corresponde a la fecha de la hoja. Revisa la apertura." });
+            }
+          }
           const key = link.field + ":" + link.id;
           const count = (used.get(key) || 0) + quantity;
           if (count > availability[link.field](link.id) + 1e-7) {
@@ -786,6 +819,9 @@ function createSalesHandlers({
         }
         const allocation = layers.take(productId, quantity, link);
         if (!allocation) return res.status(409).json({ error: "El saldo no coincide con las entradas de inventario. Revisa el Kardex." });
+        if (daily && allocation.consumedLayers.some(part => part.date && dayOf(part.date) > fecha)) {
+          return res.status(409).json({ error: "Las existencias disponibles ingresaron después de la fecha seleccionada. Revisa el Kardex." });
+        }
         consumedLayers.push(...allocation.consumedLayers);
       }
 
@@ -970,6 +1006,8 @@ function createSalesHandlers({
       const venta = {
         id: "fv-" + crypto.createHash("sha256").update(normalizedDocument.toUpperCase()).digest("hex"),
         consumedLayers,
+        ...settlement,
+        ...(daily ? { daily: payload.daily } : {}),
         createdBy: req.authUser.id,
         documento: normalizedDocument,
         cliente: String(cliente).trim(),
@@ -1003,6 +1041,7 @@ function createSalesHandlers({
       ensureSaleFinancialState(venta);
       ventas.push(venta);
       await commitBatch([
+        revisionWrite(),
         ...layers.operations(),
         ...productos.map(producto => ({ type: "set", collection: collections.productos, id: producto.id, data: producto })),
         ...baldesControl.map(bucket => ({ type: "set", collection: collections.baldesControl, id: bucket.id, data: bucket })),
@@ -1011,7 +1050,7 @@ function createSalesHandlers({
         { type: "create", collection: collections.ventas, id: venta.id, data: venta }
       ]);
       res.status(201).json({ message: "Venta registrada.", venta });
-    }));
+    }
 
     app.get("/ventas", asyncHandler(async (req, res) => {
       await hydrateStore([collections.ventas], { forceRefresh: true });
@@ -1019,6 +1058,7 @@ function createSalesHandlers({
     }));
 
     app.post("/ventas/:id/pagar", asyncHandler(async (req, res) => {
+      await refreshSales(hydrateStore, collections);
       await hydrateStore();
       const { id } = req.params;
       if (!id || typeof id !== "string" || !id.trim()) {
@@ -1033,6 +1073,9 @@ function createSalesHandlers({
         return res.status(400).json({ error: "No se puede aplicar pago a una venta anulada." });
       }
 
+      if (venta.daily || venta.paymentMethod === "mixto") {
+        return res.status(409).json({ error: "Para corregir un desglose, anula el registro y vuelve a ingresarlo." });
+      }
       const currentPaymentType = String(venta.paymentType || "").toLowerCase();
       const originalPaymentType = String(venta.originalPaymentType || venta.paymentType || "").toLowerCase();
       const isCreditSale = currentPaymentType === "credito" || originalPaymentType === "credito";
@@ -1154,7 +1197,11 @@ function createSalesHandlers({
         : existingPayment?.id || venta.paymentHistory.at(-1).id;
       ensureSaleFinancialState(venta);
 
-      await saveRecord(collections.ventas, venta);
+      if (isCashSale) {
+        Object.assign(venta, paymentDetails(paymentMethod, totalAmount, totalAmount, null, venta.paymentBreakdown?.tarjeta
+          ? venta.cardRate : getCurrentFundSettings().cardRate));
+      }
+      await commitBatch([revisionWrite(), { type: "set", collection: collections.ventas, id: venta.id, data: venta }]);
       res.json({
         paymentEntryId,
         message: isCashSale
@@ -1171,10 +1218,11 @@ function createSalesHandlers({
     }));
 
     app.post("/ventas/:id/anular", asyncHandler(async (req, res) => {
+      await refreshSales(hydrateStore, collections);
       await hydrateStore();
       const { id } = req.params;
       if (!id || typeof id !== "string" || !id.trim()) {
-        return res.status(400).json({ error: "ID invÃ¡lido" });
+        return res.status(400).json({ error: "ID inválido" });
       }
 
       const productos = getProductos();
@@ -1278,6 +1326,7 @@ function createSalesHandlers({
       ensureSaleFinancialState(venta);
 
       await commitBatch([
+        revisionWrite(),
         ...layers.operations(),
         ...Array.from(affectedProducts.values()).map(producto => ({ type: "set", collection: collections.productos, id: producto.id, data: producto })),
         ...Array.from(affectedBuckets.values()).map(bucket => ({ type: "set", collection: collections.baldesControl, id: bucket.id, data: bucket })),
