@@ -1,6 +1,15 @@
 const crypto = require("crypto");
 
 const MODULE_PERMISSION_KEYS = ["dashboard", "ingreso", "compras", "ventas", "pagos", "efectivo", "sabores", "inventario", "seguridad"];
+const MODULE_TAB_PERMISSION_KEYS = {
+  dashboard: ["overview", "cashflow", "income-statement"],
+  compras: ["new", "registro", "payables"],
+  ventas: ["new", "registro", "receivables"],
+  pagos: ["new", "registro", "pending", "catalog"],
+  efectivo: ["cash", "bank", "transfers", "settings", "external"],
+  sabores: ["flavors", "toppings", "sauces"],
+  inventario: ["summary", "kardex", "initial", "adjustments", "production"]
+};
 const DEFAULT_AUTH_TOKEN_DURATION_MS = 10 * 60 * 1000;
 const DEFAULT_AUTH_PASSWORD_ITERATIONS = 210000;
 
@@ -11,13 +20,34 @@ function createAuthHandlers({
   authTokenDurationMs = DEFAULT_AUTH_TOKEN_DURATION_MS,
   authPasswordIterations = DEFAULT_AUTH_PASSWORD_ITERATIONS,
   collections,
-  createDocId,
   getBootstrapSecret,
   getUsers,
   hydrateStore,
   isBootstrapSecretRequired,
   saveRecord
 }) {
+  function toPermissionBoolean(value, fallback = false) {
+    if (value === undefined || value === null) {
+      return Boolean(fallback);
+    }
+    if (typeof value === "boolean") {
+      return value;
+    }
+    if (typeof value === "number") {
+      return value !== 0;
+    }
+    if (typeof value === "string") {
+      const normalized = value.trim().toLowerCase();
+      if (["true", "1", "yes", "si", "on"].includes(normalized)) {
+        return true;
+      }
+      if (["false", "0", "no", "off", ""].includes(normalized)) {
+        return false;
+      }
+    }
+    return Boolean(value);
+  }
+
   function toBase64Url(value) {
     return Buffer.from(value).toString("base64url");
   }
@@ -38,6 +68,20 @@ function createAuthHandlers({
     }, {});
   }
 
+  function buildDefaultTabPermissions(role = "user", modulePermissions) {
+    const normalizedModulePermissions = normalizeUserPermissions(modulePermissions, role);
+    const isAdmin = String(role || "user") === "admin";
+
+    return Object.entries(MODULE_TAB_PERMISSION_KEYS).reduce((accumulator, [moduleName, subroutes]) => {
+      const moduleEnabled = isAdmin || Boolean(normalizedModulePermissions[moduleName]);
+      accumulator[moduleName] = subroutes.reduce((subrouteAccumulator, subroute) => {
+        subrouteAccumulator[subroute] = moduleEnabled;
+        return subrouteAccumulator;
+      }, {});
+      return accumulator;
+    }, {});
+  }
+
   function normalizeUserPermissions(rawPermissions, role = "user") {
     const defaults = buildDefaultPermissions(role);
     if (!rawPermissions || typeof rawPermissions !== "object") {
@@ -47,7 +91,40 @@ function createAuthHandlers({
     return MODULE_PERMISSION_KEYS.reduce((accumulator, key) => {
       accumulator[key] = String(role || "user") === "admin"
         ? true
-        : Boolean(rawPermissions[key] ?? defaults[key]);
+        : toPermissionBoolean(rawPermissions[key], defaults[key]);
+      return accumulator;
+    }, {});
+  }
+
+  function normalizeUserTabPermissions(rawTabPermissions, role = "user", modulePermissions) {
+    const normalizedModulePermissions = normalizeUserPermissions(modulePermissions, role);
+    const defaults = buildDefaultTabPermissions(role, normalizedModulePermissions);
+    const isAdmin = String(role || "user") === "admin";
+
+    if (!rawTabPermissions || typeof rawTabPermissions !== "object") {
+      return defaults;
+    }
+
+    return Object.entries(MODULE_TAB_PERMISSION_KEYS).reduce((accumulator, [moduleName, subroutes]) => {
+      const source = rawTabPermissions[moduleName] && typeof rawTabPermissions[moduleName] === "object"
+        ? rawTabPermissions[moduleName]
+        : null;
+      const moduleHasExplicitTabs = Boolean(source);
+      const moduleEnabled = isAdmin || Boolean(normalizedModulePermissions[moduleName]);
+
+      accumulator[moduleName] = subroutes.reduce((subrouteAccumulator, subroute) => {
+        if (!moduleEnabled) {
+          subrouteAccumulator[subroute] = false;
+        } else if (isAdmin) {
+          subrouteAccumulator[subroute] = true;
+        } else {
+          const fallbackValue = moduleHasExplicitTabs ? false : defaults[moduleName][subroute];
+          subrouteAccumulator[subroute] = toPermissionBoolean(source?.[subroute], fallbackValue);
+        }
+        return subrouteAccumulator;
+      }, {});
+
+
       return accumulator;
     }, {});
   }
@@ -57,12 +134,15 @@ function createAuthHandlers({
       return null;
     }
 
+    const normalizedPermissions = normalizeUserPermissions(user.permissions, user.role);
+
     return {
       id: String(user.id || ""),
       username: String(user.username || ""),
       nombre: String(user.nombre || user.name || ""),
       role: String(user.role || "user"),
-      permissions: normalizeUserPermissions(user.permissions, user.role),
+      permissions: normalizedPermissions,
+      tabPermissions: normalizeUserTabPermissions(user.tabPermissions, user.role, normalizedPermissions),
       active: user.active !== false,
       createdAt: user.createdAt || null,
       updatedAt: user.updatedAt || null,
@@ -76,18 +156,18 @@ function createAuthHandlers({
   }
 
   function verifyPassword(password, storedHash) {
-    const [algorithm, rawIterations, salt, expectedHash] = String(storedHash || "").split("$");
-    if (algorithm !== "pbkdf2" || !rawIterations || !salt || !expectedHash) {
+    const [algorithm, rawIterations, salt, expectedHash, extra] = String(storedHash || "").split("$");
+    if (algorithm !== "pbkdf2" || !rawIterations || !salt || extra !== undefined || !/^[0-9a-f]{128}$/i.test(expectedHash || "")) {
       return false;
     }
 
     const iterations = Number(rawIterations);
-    if (!Number.isInteger(iterations) || iterations <= 0) {
+    if (!Number.isInteger(iterations) || iterations <= 0 || iterations > 2147483647) {
       return false;
     }
 
     const derivedHash = crypto.pbkdf2Sync(String(password), salt, iterations, 64, "sha512").toString("hex");
-    return crypto.timingSafeEqual(Buffer.from(derivedHash, "hex"), Buffer.from(expectedHash, "hex"));
+    return isSafeEqual(derivedHash, expectedHash, "hex");
   }
 
   function isSafeEqual(left, right, encoding = "utf8") {
@@ -100,11 +180,13 @@ function createAuthHandlers({
   }
 
   function signAuthToken(user) {
+    const normalizedPermissions = normalizeUserPermissions(user.permissions, user.role);
     const payload = {
       sub: String(user.id),
       username: String(user.username || ""),
       role: String(user.role || "user"),
-      permissions: normalizeUserPermissions(user.permissions, user.role),
+      permissions: normalizedPermissions,
+      tabPermissions: normalizeUserTabPermissions(user.tabPermissions, user.role, normalizedPermissions),
       exp: Date.now() + authTokenDurationMs
     };
     const encodedPayload = toBase64Url(JSON.stringify(payload));
@@ -140,7 +222,7 @@ function createAuthHandlers({
   }
 
   async function attachAuthenticatedUser(req) {
-    await hydrateStore([collections.users]);
+    await hydrateStore([collections.users], { forceRefresh: true });
     const token = extractBearerToken(req);
     if (!token) {
       return null;
@@ -190,14 +272,29 @@ function createAuthHandlers({
     });
   }
 
-  function requirePermission(permissionKey) {
+  function requirePermission(permissionKey, subPermissionKey = "") {
     const normalizedPermissionKey = String(permissionKey || "").trim();
+    const normalizedSubPermissionKey = String(subPermissionKey || "").trim();
     return (req, res, next) => {
       const checkPermission = () => {
         const user = req.authUser;
         const role = String(user?.role || "user");
         const permissions = normalizeUserPermissions(user?.permissions, role);
+        const tabPermissions = normalizeUserTabPermissions(user?.tabPermissions, role, permissions);
         if (role === "admin" || permissions[normalizedPermissionKey]) {
+          if (!normalizedSubPermissionKey) {
+            return next();
+          }
+
+          const moduleTabPermissions = tabPermissions[normalizedPermissionKey];
+          if (!moduleTabPermissions || moduleTabPermissions[normalizedSubPermissionKey]) {
+            return next();
+          }
+
+          return res.status(403).json({ error: "No tienes permiso para acceder a esta pestaña." });
+        }
+
+        if (!normalizedPermissionKey) {
           return next();
         }
         return res.status(403).json({ error: "No tienes permiso para acceder a este mÃ³dulo." });
@@ -213,7 +310,7 @@ function createAuthHandlers({
 
   function registerAuthRoutes() {
     app.get("/auth/status", asyncHandler(async (req, res) => {
-      await hydrateStore([collections.users]);
+      await hydrateStore([collections.users], { forceRefresh: true });
       const users = getUsers();
       const user = await attachAuthenticatedUser(req);
       attachAuthResponseHeaders(res, req.refreshedAuthToken);
@@ -230,7 +327,7 @@ function createAuthHandlers({
     }));
 
     app.post("/auth/bootstrap", asyncHandler(async (req, res) => {
-      await hydrateStore([collections.users]);
+      await hydrateStore([collections.users], { forceRefresh: true });
       const users = getUsers();
       if (users.length) {
         return res.status(409).json({ error: "La aplicación ya tiene usuarios configurados." });
@@ -274,12 +371,14 @@ function createAuthHandlers({
       }
 
       const now = new Date().toISOString();
+      const permissions = buildDefaultPermissions("admin");
       const user = {
-        id: createDocId(collections.users),
+        id: "bootstrap-admin",
         username,
         nombre,
         role: "admin",
-        permissions: buildDefaultPermissions("admin"),
+        permissions,
+        tabPermissions: buildDefaultTabPermissions("admin", permissions),
         active: true,
         passwordHash: hashPassword(password),
         createdAt: now,
@@ -288,14 +387,14 @@ function createAuthHandlers({
       };
 
       users.push(user);
-      await saveRecord(collections.users, user);
+      await saveRecord(collections.users, user, { createOnly: true });
       const token = signAuthToken(user);
       attachAuthResponseHeaders(res, token);
       res.status(201).json({ token, user: sanitizeUserForClient(user) });
     }));
 
     app.post("/auth/login", asyncHandler(async (req, res) => {
-      await hydrateStore([collections.users]);
+      await hydrateStore([collections.users], { forceRefresh: true });
       const username = normalizeUsername(req.body?.username);
       const password = String(req.body?.password || "");
 
@@ -329,13 +428,14 @@ function createAuthHandlers({
     }));
 
     app.post("/auth/users", requireAdmin, asyncHandler(async (req, res) => {
-      await hydrateStore([collections.users]);
+      await hydrateStore([collections.users], { forceRefresh: true });
       const users = getUsers();
       const username = normalizeUsername(req.body?.username);
       const nombre = String(req.body?.nombre || req.body?.name || "").trim();
       const password = String(req.body?.password || "");
       const role = String(req.body?.role || "user").trim().toLowerCase() === "admin" ? "admin" : "user";
       const permissions = normalizeUserPermissions(req.body?.permissions, role);
+      const tabPermissions = normalizeUserTabPermissions(req.body?.tabPermissions, role, permissions);
 
       if (!username || username.length < 3) {
         return res.status(400).json({ error: "El usuario debe tener al menos 3 caracteres." });
@@ -355,11 +455,12 @@ function createAuthHandlers({
 
       const now = new Date().toISOString();
       const user = {
-        id: createDocId(collections.users),
+        id: "user-" + crypto.createHash("sha256").update(username).digest("hex"),
         username,
         nombre,
         role,
         permissions,
+        tabPermissions,
         active: true,
         passwordHash: hashPassword(password),
         createdAt: now,
@@ -368,12 +469,12 @@ function createAuthHandlers({
       };
 
       users.push(user);
-      await saveRecord(collections.users, user);
+      await saveRecord(collections.users, user, { createOnly: true });
       res.status(201).json({ user: sanitizeUserForClient(user) });
     }));
 
     app.patch("/auth/users/:id", requireAdmin, asyncHandler(async (req, res) => {
-      await hydrateStore([collections.users]);
+      await hydrateStore([collections.users], { forceRefresh: true });
       const { id } = req.params;
       if (!id || typeof id !== "string" || !id.trim()) {
         return res.status(400).json({ error: "ID inválido" });
@@ -405,9 +506,16 @@ function createAuthHandlers({
         return res.status(409).json({ error: "No puedes eliminar el último administrador" });
       }
 
+      const demoting = user.role === "admin" && role !== "admin";
+      const remainingAdmin = activeAdmins.includes(user) && (demoting || !active)
+        ? activeAdmins.find(item => item.id !== user.id) : null;
+      const nextPermissions = normalizeUserPermissions(req.body?.permissions ?? (demoting ? {} : user.permissions), role);
+      const nextTabPermissions = normalizeUserTabPermissions(req.body?.tabPermissions ?? user.tabPermissions, role, nextPermissions);
+
       user.nombre = nombre;
       user.role = role;
-      user.permissions = normalizeUserPermissions(req.body?.permissions ?? user.permissions, role);
+      user.permissions = nextPermissions;
+      user.tabPermissions = nextTabPermissions;
       user.active = active;
       user.updatedAt = new Date().toISOString();
 
@@ -415,7 +523,7 @@ function createAuthHandlers({
         user.passwordHash = hashPassword(password);
       }
 
-      await saveRecord(collections.users, user);
+      await saveRecord(collections.users, user, { remainingAdmin });
       res.json({ user: sanitizeUserForClient(user) });
     }));
   }

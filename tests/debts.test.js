@@ -9,6 +9,20 @@ const {
   withServer
 } = require("./helpers/app");
 
+function addDays(date, days) {
+  const nextDate = new Date(date);
+  nextDate.setDate(nextDate.getDate() + days);
+  return nextDate;
+}
+
+function formatInputDate(date) {
+  return [
+    date.getFullYear(),
+    String(date.getMonth() + 1).padStart(2, "0"),
+    String(date.getDate()).padStart(2, "0")
+  ].join("-");
+}
+
 module.exports = [
   {
     name: "deuda externa recibe abono y actualiza saldo tras la extraccion",
@@ -17,6 +31,11 @@ module.exports = [
       try {
         await withServer(app, async baseUrl => {
           const token = await bootstrapAdmin(baseUrl);
+          const today = new Date();
+          today.setHours(0, 0, 0, 0);
+          const debtDate = formatInputDate(addDays(today, 1));
+          const dueDate = formatInputDate(addDays(today, 10));
+          const paymentDate = formatInputDate(addDays(today, 2));
 
           const debtResponse = await fetch(`${baseUrl}/deudas-externas`, {
             method: "POST",
@@ -25,8 +44,8 @@ module.exports = [
               tercero: "Proveedor externo",
               concepto: "Prestamo temporal",
               tipo: "por-pagar",
-              fecha: "2026-04-27",
-              dueDate: "2026-05-10",
+              fecha: debtDate,
+              dueDate,
               monto: 120
             })
           });
@@ -41,7 +60,7 @@ module.exports = [
             body: JSON.stringify({
               amount: 45,
               account: "efectivo",
-              fecha: "2026-04-28"
+              fecha: paymentDate
             })
           });
           assert.equal(paymentResponse.status, 200);

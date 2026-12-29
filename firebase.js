@@ -2,6 +2,7 @@ const path = require('path');
 const admin = require('firebase-admin');
 const { getFirestore } = require('firebase-admin/firestore');
 const dotenv = require('dotenv');
+const { normalizePrivateKey } = require('./backend/shared/env');
 
 function loadLocalEnvironment() {
   if (process.env.VERCEL === '1') {
@@ -16,10 +17,6 @@ function loadLocalEnvironment() {
 }
 
 loadLocalEnvironment();
-
-function normalizePrivateKey(value) {
-  return typeof value === 'string' ? value.replace(/\\n/g, '\n') : undefined;
-}
 
 function buildCredential() {
   const projectId = process.env.FIREBASE_PROJECT_ID;

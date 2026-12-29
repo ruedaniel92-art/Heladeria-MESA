@@ -1,6 +1,6 @@
 function normalizeNonNegativeNumber(value) {
   const parsedValue = Number(value);
-  return Number.isNaN(parsedValue) || parsedValue < 0 ? NaN : parsedValue;
+  return !Number.isFinite(parsedValue) || parsedValue < 0 ? NaN : parsedValue;
 }
 
 function normalizeInventoryMode(value) {
@@ -70,7 +70,7 @@ function productIdentityKey(product) {
 
 function getMateriaPrimaStockIncrement(producto, cantidadCompra) {
   const rendimientoPorCompra = normalizeNonNegativeNumber(producto?.rendimientoPorCompra);
-  if (!Number.isNaN(rendimientoPorCompra) && rendimientoPorCompra > 0) {
+  if (Number.isFinite(rendimientoPorCompra) && rendimientoPorCompra > 0) {
     return cantidadCompra * rendimientoPorCompra;
   }
   return cantidadCompra;

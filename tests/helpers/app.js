@@ -4,6 +4,7 @@ const path = require("node:path");
 function createFakeFirestore() {
   const collections = new Map();
   let sequence = 0;
+  const versions = new Map();
 
   function ensureCollection(name) {
     if (!collections.has(name)) {
@@ -25,7 +26,8 @@ function createFakeFirestore() {
           return {
             docs: Array.from(store.values()).map(record => ({
               id: record.id,
-              data: () => ({ ...record })
+              updateTime: versions.get(name + "/" + record.id),
+              data: () => structuredClone(record)
             }))
           };
         },
@@ -33,11 +35,17 @@ function createFakeFirestore() {
           const resolvedId = String(id || nextId());
           return {
             id: resolvedId,
-            async set(payload) {
-              store.set(resolvedId, { ...payload });
+            version: () => versions.get(name + "/" + resolvedId),
+            set(payload) {
+              store.set(resolvedId, structuredClone(payload));
+              versions.set(name + "/" + resolvedId, ++sequence);
             },
-            async delete() {
+            update(data) {
+              this.set({ ...store.get(resolvedId), ...data });
+            },
+            delete() {
               store.delete(resolvedId);
+              versions.delete(name + "/" + resolvedId);
             }
           };
         }
@@ -49,16 +57,26 @@ function createFakeFirestore() {
         set(ref, data) {
           operations.push({ type: "set", ref, data });
         },
-        delete(ref) {
-          operations.push({ type: "delete", ref });
+        create(ref, data) {
+          operations.push({ type: "create", ref, data });
+        },
+        update(ref, data, guard) {
+          operations.push({ type: "update", ref, data, guard });
+        },
+        delete(ref, guard) {
+          operations.push({ type: "delete", ref, guard });
         },
         async commit() {
-          for (const operation of operations) {
-            if (operation.type === "set") {
-              await operation.ref.set(operation.data);
-              continue;
+          for (const { type, ref, guard } of operations) {
+            if (type === "create" && ref.version() !== undefined) {
+              throw Object.assign(new Error("Already exists"), { code: 6 });
             }
-            await operation.ref.delete();
+            if (guard && ref.version() !== guard.lastUpdateTime) {
+              throw Object.assign(new Error("Version mismatch"), { code: 9 });
+            }
+          }
+          for (const { type, ref, data } of operations) {
+            ref[type === "create" ? "set" : type](data);
           }
         }
       };
@@ -161,7 +179,8 @@ async function createUser(baseUrl, adminToken, overrides = {}) {
       username: overrides.username || "usuario-prueba",
       password: overrides.password || "secreto123",
       role: overrides.role || "user",
-      permissions: overrides.permissions || {}
+      permissions: overrides.permissions || {},
+      tabPermissions: overrides.tabPermissions
     })
   });
   assert.equal(response.status, 201);
