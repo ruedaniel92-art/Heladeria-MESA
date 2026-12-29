@@ -12,13 +12,8 @@
       <section class="auth-hero">
         <div>
           <h2>Heladería MESA</h2>
-          <p>Acceso protegido para ventas, compras, inventario, costos y control operativo.</p>
+          <p>Acceso seguro al sistema.</p>
         </div>
-        <ul class="auth-feature-list">
-          <li>Inicio de sesión con usuario y contraseña.</li>
-          <li>Primer ingreso para crear el administrador principal.</li>
-          <li>Sesión requerida antes de consultar o editar datos.</li>
-        </ul>
       </section>
       <section class="auth-panel">
         <div class="auth-panel-header">
@@ -94,31 +89,49 @@
             </div>
             <button type="button" id="mobile-nav-close" class="secondary-btn mobile-nav-close" aria-label="Cerrar menú">×</button>
           </div>
-          <div class="module-nav" role="tablist">
-            <button class="module-tab active" data-tab="dashboard">Dashboard</button>
-            <button class="module-tab" data-tab="ingreso">Ingreso de productos</button>
-            <button class="module-tab" data-tab="compras">Compras</button>
-            <button class="module-tab" data-tab="ventas">Ventas</button>
-            <button class="module-tab" data-tab="pagos">Pagos</button>
-            <button class="module-tab" data-tab="efectivo">Efectivo</button>
-            <button class="module-tab" data-tab="sabores">Sabores</button>
-            <button class="module-tab" data-tab="inventario">Inventarios</button>
-            <button class="module-tab field-hidden" data-tab="seguridad">Seguridad</button>
+          <div class="nav-stack">
+            <div id="section-nav" class="section-nav" role="tablist" aria-label="Secciones principales"></div>
+            <div class="module-nav internal-module-nav" role="tablist" aria-hidden="true">
+              <button class="module-tab active" data-tab="dashboard">Dashboard</button>
+              <button class="module-tab" data-tab="ingreso">Ingreso de productos</button>
+              <button class="module-tab" data-tab="compras">Compras</button>
+              <button class="module-tab" data-tab="ventas">Ventas</button>
+              <button class="module-tab" data-tab="pagos">Pagos</button>
+              <button class="module-tab" data-tab="efectivo">Efectivo</button>
+              <button class="module-tab" data-tab="sabores">Sabores</button>
+              <button class="module-tab" data-tab="inventario">Inventarios</button>
+              <button class="module-tab field-hidden" data-tab="seguridad">Seguridad</button>
+            </div>
           </div>
           <div class="sidebar-controls">
-            <div class="sidebar-session">
-              <span class="sidebar-session-label">Sesión activa</span>
-              <strong id="session-user-name" class="sidebar-session-user">Sin sesión</strong>
-              <span id="session-user-meta" class="sidebar-session-meta">Acceso restringido</span>
+            <div class="user-menu" id="user-menu">
+              <button type="button" id="user-menu-toggle" class="user-menu-toggle" aria-haspopup="true" aria-expanded="false">
+                <span class="user-menu-avatar" aria-hidden="true">A</span>
+                <span class="user-menu-summary">
+                  <span class="sidebar-session-label">Sesion activa</span>
+                  <strong id="session-user-name" class="sidebar-session-user">Sin sesion</strong>
+                </span>
+                <span class="user-menu-caret" aria-hidden="true">v</span>
+              </button>
+              <div id="user-menu-panel" class="user-menu-panel field-hidden" role="menu">
+                <div class="user-menu-details">
+                  <span class="sidebar-session-label">Cuenta</span>
+                  <strong id="session-user-meta" class="sidebar-session-meta">Acceso restringido</strong>
+                </div>
+                <button type="button" id="theme-toggle" class="secondary-btn user-menu-action" role="menuitem">Cambiar tema</button>
+                <button type="button" id="logout-button" class="secondary-btn user-menu-action danger" role="menuitem">Cerrar sesion</button>
+              </div>
             </div>
-            <div class="sidebar-actions">
-              <button type="button" id="logout-button" class="secondary-btn">Cerrar sesión</button>
-              <button type="button" id="theme-toggle" class="secondary-btn theme-toggle" aria-label="Cambiar tema" title="Cambiar tema">🌙</button>
-            </div>
-          </div>
-        </aside>
+          </div>        </aside>
 
         <main class="module-main">
+          <section id="section-context" class="section-context">
+            <div class="section-context-copy">
+              <span id="section-kicker" class="section-kicker">Dashboard</span>
+              <h2 id="section-title">Dashboard</h2>
+            </div>
+            <div id="section-subnav" class="section-subnav" aria-label="Opciones de la seccion"></div>
+          </section>
           <div id="module-dashboard" class="module-panel active">
             <div class="ingreso-card">
               <div class="purchase-tabs">
@@ -273,7 +286,7 @@
                           <input type="date" id="dashboard-cashflow-date-end" />
                         </div>
                         <div class="field" style="align-self: end;">
-                          <button type="button" id="dashboard-cashflow-clear-filters" class="secondary-btn">Limpiar filtros</button>
+                          <button type="button" id="dashboard-cashflow-clear-filters" class="secondary-btn icon-only-btn icon-clear" aria-label="Limpiar filtros" title="Limpiar filtros"></button>
                         </div>
                       </div>
                       <div id="dashboard-cash-flow-grid" class="dashboard-flow-columns"></div>
@@ -304,7 +317,7 @@
                           <input type="month" id="dashboard-income-statement-month" />
                         </div>
                         <div class="field" style="align-self: end;">
-                          <button type="button" id="dashboard-income-statement-clear" class="secondary-btn">Mes actual</button>
+                          <button type="button" id="dashboard-income-statement-clear" class="secondary-btn icon-only-btn icon-month" aria-label="Mes actual" title="Mes actual"></button>
                         </div>
                       </div>
                       <div id="dashboard-income-statement-grid" class="dashboard-income-grid"></div>
@@ -326,7 +339,7 @@
                       <input type="search" id="product-search" placeholder="Buscar producto registrado" autocomplete="off" />
                     </div>
                   </div>
-                  <button type="button" id="open-product-modal" class="secondary-btn">Nuevo producto</button>
+                  <button type="button" id="open-product-modal" class="secondary-btn icon-leading-btn icon-add">Nuevo producto</button>
                 </div>
 
                 <div class="ingreso-product-list-section">
@@ -410,11 +423,11 @@
                             <span></span>
                           </div>
                           <div id="recipe-rows" class="recipe-table-body"></div>
-                          <button type="button" class="secondary-btn" id="add-ingredient">Agregar ingrediente</button>
+                          <button type="button" class="secondary-btn icon-leading-btn icon-add" id="add-ingredient">Ingrediente</button>
                         </div>
                         <div class="actions">
                           <button type="submit" id="product-submit">Agregar producto</button>
-                          <button type="button" id="cancel-edit" class="secondary-btn" style="display:none;">Cancelar</button>
+                          <button type="button" id="cancel-edit" class="secondary-btn icon-only-btn icon-close" aria-label="Cancelar" title="Cancelar" style="display:none;"></button>
                         </div>
                       </form>
                     </div>
@@ -470,7 +483,7 @@
                   <div class="purchase-caja-float field-hidden" id="purchase-caja-float">
                     <div class="purchase-caja-header">
                       <h4>Cuadre de caja</h4>
-                      <button type="button" id="close-caja" class="secondary-btn">Cerrar</button>
+                      <button type="button" id="close-caja" class="secondary-btn icon-only-btn icon-close" aria-label="Cerrar" title="Cerrar"></button>
                     </div>
                     <table class="cash-table">
                       <tbody>
@@ -527,7 +540,7 @@
                       </tbody>
                     </table>
                     <div class="actions purchase-form-actions cash-modal-actions">
-                      <button type="button" id="save-caja-config" class="secondary-btn">Guardar</button>
+                      <button type="button" id="save-caja-config" class="secondary-btn icon-leading-btn icon-save">Guardar</button>
                     </div>
                     <p id="cash-draft-status" class="field-help cash-draft-status">Completa los campos y guarda para confirmar el cuadre.</p>
                   </div>
@@ -549,8 +562,8 @@
                     <div id="purchase-lines" class="purchase-lines"></div>
                   </div>
                   <div class="actions purchase-form-actions">
-                    <button type="button" id="add-purchase-line" class="secondary-btn line-action-btn line-action-product" title="Agregar producto">+ Producto</button>
-                    <button type="button" id="open-caja" class="secondary-btn">CAJA</button>
+                    <button type="button" id="add-purchase-line" class="secondary-btn line-action-btn line-action-product icon-leading-btn icon-add" title="Agregar producto">Producto</button>
+                    <button type="button" id="open-caja" class="secondary-btn icon-leading-btn icon-cash">CAJA</button>
                     <button type="submit">Registrar compra</button>
                   </div>
                 </form>
@@ -601,9 +614,9 @@
                   </div>
                 </div>
                 <div class="actions">
-                  <button type="button" id="clear-filters" class="secondary-btn">Limpiar filtros</button>
-                  <button type="button" id="export-registro-excel" class="secondary-btn">Exportar Excel</button>
-                  <button type="button" id="export-registro-pdf" class="secondary-btn">Exportar PDF</button>
+                  <button type="button" id="clear-filters" class="secondary-btn icon-only-btn icon-clear" aria-label="Limpiar filtros" title="Limpiar filtros"></button>
+                  <button type="button" id="export-registro-excel" class="secondary-btn icon-only-btn icon-export-excel" aria-label="Exportar Excel" title="Exportar Excel"></button>
+                  <button type="button" id="export-registro-pdf" class="secondary-btn icon-only-btn icon-export-pdf" aria-label="Exportar PDF" title="Exportar PDF"></button>
                 </div>
                 <div id="purchase-records" class="purchase-history"></div>
               </div>
@@ -644,9 +657,9 @@
                   </div>
                 </div>
                 <div class="actions">
-                  <button type="button" id="clear-payables-filters" class="secondary-btn">Limpiar filtros</button>
-                  <button type="button" id="export-payables-excel" class="secondary-btn">Exportar Excel</button>
-                  <button type="button" id="export-payables-pdf" class="secondary-btn">Exportar PDF</button>
+                  <button type="button" id="clear-payables-filters" class="secondary-btn icon-only-btn icon-clear" aria-label="Limpiar filtros" title="Limpiar filtros"></button>
+                  <button type="button" id="export-payables-excel" class="secondary-btn icon-only-btn icon-export-excel" aria-label="Exportar Excel" title="Exportar Excel"></button>
+                  <button type="button" id="export-payables-pdf" class="secondary-btn icon-only-btn icon-export-pdf" aria-label="Exportar PDF" title="Exportar PDF"></button>
                 </div>
                 <div id="purchase-payables-report" class="purchase-history"></div>
               </div>
@@ -743,7 +756,7 @@
                   <div class="purchase-caja-float field-hidden" id="sale-caja-float">
                     <div class="purchase-caja-header">
                       <h4>Cuadre de caja venta</h4>
-                      <button type="button" id="close-sale-caja" class="secondary-btn">Cerrar</button>
+                      <button type="button" id="close-sale-caja" class="secondary-btn icon-only-btn icon-close" aria-label="Cerrar" title="Cerrar"></button>
                     </div>
                     <table class="cash-table">
                       <tbody>
@@ -800,7 +813,7 @@
                       </tbody>
                     </table>
                     <div class="actions purchase-form-actions cash-modal-actions">
-                      <button type="button" id="save-sale-caja-config" class="secondary-btn">Guardar</button>
+                      <button type="button" id="save-sale-caja-config" class="secondary-btn icon-leading-btn icon-save">Guardar</button>
                     </div>
                     <p id="sale-cash-draft-status" class="field-help cash-draft-status">Completa los campos y guarda para confirmar el cuadre.</p>
                   </div>
@@ -824,16 +837,16 @@
                     <datalist id="sale-extra-catalog"></datalist>
                   </div>
                   <div class="actions purchase-form-actions">
-                    <button type="button" id="add-sale-line" class="secondary-btn line-action-btn line-action-product" title="Agregar producto">+ Producto</button>
-                    <button type="button" id="add-sale-extra" class="secondary-btn line-action-btn line-action-extra" title="Agregar extra o salsa">+ Extra</button>
-                    <button type="button" id="open-sale-caja" class="secondary-btn">CAJA</button>
+                    <button type="button" id="add-sale-line" class="secondary-btn line-action-btn line-action-product icon-leading-btn icon-add" title="Agregar producto">Producto</button>
+                    <button type="button" id="add-sale-extra" class="secondary-btn line-action-btn line-action-extra icon-leading-btn icon-add" title="Agregar extra o salsa">Extra</button>
+                    <button type="button" id="open-sale-caja" class="secondary-btn icon-leading-btn icon-cash">CAJA</button>
                     <button type="submit">Registrar venta</button>
                   </div>
                 </form>
                 <p class="status" id="sale-status">Registra ventas para actualizar stock y ver el flujo de ventas.</p>
                 <div id="sale-print-actions" class="sale-print-actions field-hidden">
                   <p id="sale-print-summary">Factura lista para impresión.</p>
-                  <button type="button" id="print-last-sale" class="secondary-btn">Imprimir factura</button>
+                  <button type="button" id="print-last-sale" class="secondary-btn icon-leading-btn icon-print">Imprimir</button>
                 </div>
                 <div id="sale-info" class="purchase-info">Agrega al menos un producto a la factura.</div>
               </div>
@@ -881,9 +894,9 @@
                   </div>
                 </div>
                 <div class="actions">
-                  <button type="button" id="clear-sale-filters" class="secondary-btn">Limpiar filtros</button>
-                  <button type="button" id="export-sale-registro-excel" class="secondary-btn">Exportar Excel</button>
-                  <button type="button" id="export-sale-registro-pdf" class="secondary-btn">Exportar PDF</button>
+                  <button type="button" id="clear-sale-filters" class="secondary-btn icon-only-btn icon-clear" aria-label="Limpiar filtros" title="Limpiar filtros"></button>
+                  <button type="button" id="export-sale-registro-excel" class="secondary-btn icon-only-btn icon-export-excel" aria-label="Exportar Excel" title="Exportar Excel"></button>
+                  <button type="button" id="export-sale-registro-pdf" class="secondary-btn icon-only-btn icon-export-pdf" aria-label="Exportar PDF" title="Exportar PDF"></button>
                 </div>
                 <div id="sale-records" class="purchase-history"></div>
               </div>
@@ -924,9 +937,9 @@
                   </div>
                 </div>
                 <div class="actions">
-                  <button type="button" id="clear-receivables-filters" class="secondary-btn">Limpiar filtros</button>
-                  <button type="button" id="export-receivables-excel" class="secondary-btn">Exportar Excel</button>
-                  <button type="button" id="export-receivables-pdf" class="secondary-btn">Exportar PDF</button>
+                  <button type="button" id="clear-receivables-filters" class="secondary-btn icon-only-btn icon-clear" aria-label="Limpiar filtros" title="Limpiar filtros"></button>
+                  <button type="button" id="export-receivables-excel" class="secondary-btn icon-only-btn icon-export-excel" aria-label="Exportar Excel" title="Exportar Excel"></button>
+                  <button type="button" id="export-receivables-pdf" class="secondary-btn icon-only-btn icon-export-pdf" aria-label="Exportar PDF" title="Exportar PDF"></button>
                 </div>
                 <div id="sale-receivables-report" class="purchase-history"></div>
               </div>
@@ -1032,7 +1045,7 @@
                   </div>
                   <p id="payment-method-summary" class="field-help">Los pagos en efectivo o transferencia se registran como salida inmediata. Los pagos con tarjeta de crédito quedan pendientes hasta registrar su reembolso por transferencia.</p>
                   <div class="actions purchase-form-actions">
-                    <button type="button" id="cancel-payment-edit" class="secondary-btn field-hidden">Cancelar edición</button>
+                    <button type="button" id="cancel-payment-edit" class="secondary-btn icon-only-btn icon-close field-hidden" aria-label="Cancelar edicion" title="Cancelar edicion"></button>
                     <button type="submit">Registrar pago</button>
                   </div>
                 </form>
@@ -1071,7 +1084,7 @@
                   </div>
                 </div>
                 <div class="actions">
-                  <button type="button" id="clear-payment-filters" class="secondary-btn">Limpiar filtros</button>
+                  <button type="button" id="clear-payment-filters" class="secondary-btn icon-only-btn icon-clear" aria-label="Limpiar filtros" title="Limpiar filtros"></button>
                 </div>
                 <div id="payment-records" class="purchase-history"></div>
               </div>
@@ -1084,7 +1097,7 @@
                   <input type="search" id="payment-pending-search" placeholder="Buscar por descripción, beneficiario, clasificación o referencia" autocomplete="off" />
                 </div>
                 <div class="actions">
-                  <button type="button" id="open-payment-reimbursement-batch" class="secondary-btn">Registrar transferencia seleccionada</button>
+                  <button type="button" id="open-payment-reimbursement-batch" class="secondary-btn icon-leading-btn icon-cash">Transferencia seleccionada</button>
                 </div>
                 <div id="payment-pending-records" class="purchase-history"></div>
               </div>
@@ -1104,7 +1117,7 @@
                   </div>
                   <div class="actions">
                     <button type="submit" id="payment-category-submit">Guardar clasificación</button>
-                    <button type="button" id="cancel-payment-category-edit" class="secondary-btn" style="display:none;">Cancelar</button>
+                    <button type="button" id="cancel-payment-category-edit" class="secondary-btn icon-only-btn icon-close" aria-label="Cancelar" title="Cancelar" style="display:none;"></button>
                   </div>
                 </form>
                 <p class="status" id="payment-category-status">Crea aquí el catálogo para clasificar cada pago.</p>
@@ -1205,7 +1218,7 @@
                       <input type="date" id="fund-cash-filter-date-end" />
                     </div>
                     <div class="actions filter-actions">
-                      <button type="button" id="clear-fund-cash-filters" class="secondary-btn">Limpiar filtros</button>
+                      <button type="button" id="clear-fund-cash-filters" class="secondary-btn icon-only-btn icon-clear" aria-label="Limpiar filtros" title="Limpiar filtros"></button>
                     </div>
                   </div>
                   <div id="fund-cash-records" class="purchase-history"></div>
@@ -1236,7 +1249,7 @@
                       <input type="date" id="fund-bank-filter-date-end" />
                     </div>
                     <div class="actions filter-actions">
-                      <button type="button" id="clear-fund-bank-filters" class="secondary-btn">Limpiar filtros</button>
+                      <button type="button" id="clear-fund-bank-filters" class="secondary-btn icon-only-btn icon-clear" aria-label="Limpiar filtros" title="Limpiar filtros"></button>
                     </div>
                   </div>
                   <div id="fund-bank-records" class="purchase-history"></div>
@@ -1359,7 +1372,7 @@
                     </div>
                   </div>
                   <div class="actions purchase-form-actions">
-                    <button type="button" id="cancel-external-debt-edit" class="secondary-btn field-hidden">Cancelar edición</button>
+                    <button type="button" id="cancel-external-debt-edit" class="secondary-btn icon-only-btn icon-close field-hidden" aria-label="Cancelar edicion" title="Cancelar edicion"></button>
                     <button type="submit">Registrar deuda externa</button>
                   </div>
                 </form>
@@ -1464,8 +1477,8 @@
                       </div>
                     </div>
                     <div class="actions">
-                      <button type="submit" id="flavor-submit">Agregar sabor</button>
-                      <button type="button" id="cancel-flavor-edit" class="secondary-btn" style="display:none;">Cancelar</button>
+                      <button type="submit" id="flavor-submit" class="icon-leading-btn icon-add">Agregar sabor</button>
+                      <button type="button" id="cancel-flavor-edit" class="secondary-btn icon-only-btn icon-close" aria-label="Cancelar" title="Cancelar" style="display:none;"></button>
                     </div>
                   </form>
                   <p class="status" id="flavor-status">Registra aquí los sabores para usarlos en las ventas por pelotitas.</p>
@@ -1489,7 +1502,7 @@
                       </div>
                     </div>
                     <div class="actions">
-                      <button type="submit" class="secondary-btn">Abrir balde</button>
+                      <button type="submit" class="secondary-btn icon-leading-btn icon-add">Abrir balde</button>
                     </div>
                   </form>
                   <p class="status" id="bucket-status">Abre un balde por sabor para que las ventas se carguen sobre el balde activo.</p>
@@ -1535,8 +1548,8 @@
                       </div>
                     </div>
                     <div class="actions">
-                      <button type="submit" id="topping-submit" class="secondary-btn">Agregar topping</button>
-                      <button type="button" id="cancel-topping-edit" class="secondary-btn" style="display:none;">Cancelar</button>
+                      <button type="submit" id="topping-submit" class="secondary-btn icon-leading-btn icon-add">Agregar topping</button>
+                      <button type="button" id="cancel-topping-edit" class="secondary-btn icon-only-btn icon-close" aria-label="Cancelar" title="Cancelar" style="display:none;"></button>
                     </div>
                   </form>
                   <p class="status" id="topping-status">Registra los toppings como materia prima para descontarlos en cada venta.</p>
@@ -1560,7 +1573,7 @@
                       </div>
                     </div>
                     <div class="actions">
-                      <button type="submit" class="secondary-btn">Abrir topping</button>
+                      <button type="submit" class="secondary-btn icon-leading-btn icon-add">Abrir topping</button>
                     </div>
                   </form>
                   <p class="status" id="topping-control-status">Abre un topping para cargar sus ventas y luego cerrarlo con su consumo real.</p>
@@ -1606,8 +1619,8 @@
                       </div>
                     </div>
                     <div class="actions">
-                      <button type="submit" id="sauce-submit" class="secondary-btn">Agregar salsa</button>
-                      <button type="button" id="cancel-sauce-edit" class="secondary-btn" style="display:none;">Cancelar</button>
+                      <button type="submit" id="sauce-submit" class="secondary-btn icon-leading-btn icon-add">Agregar salsa</button>
+                      <button type="button" id="cancel-sauce-edit" class="secondary-btn icon-only-btn icon-close" aria-label="Cancelar" title="Cancelar" style="display:none;"></button>
                     </div>
                   </form>
                   <p class="status" id="sauce-status">Registra aquí las salsas, aderezos o crema batida como materia prima para descontarlos en cada venta.</p>
@@ -1631,7 +1644,7 @@
                       </div>
                     </div>
                     <div class="actions">
-                      <button type="submit" class="secondary-btn">Abrir salsa</button>
+                      <button type="submit" class="secondary-btn icon-leading-btn icon-add">Abrir salsa</button>
                     </div>
                   </form>
                   <p class="status" id="sauce-control-status">Abre una salsa o aderezo para cargar sus ventas y luego cerrarlo con su consumo real.</p>
@@ -1698,8 +1711,8 @@
                   </div>
                 </div>
                 <div class="actions">
-                  <button type="button" id="export-inventory-summary-excel" class="secondary-btn">Exportar Excel</button>
-                  <button type="button" id="export-inventory-summary-pdf" class="secondary-btn">Exportar PDF</button>
+                  <button type="button" id="export-inventory-summary-excel" class="secondary-btn icon-only-btn icon-export-excel" aria-label="Exportar Excel" title="Exportar Excel"></button>
+                  <button type="button" id="export-inventory-summary-pdf" class="secondary-btn icon-only-btn icon-export-pdf" aria-label="Exportar PDF" title="Exportar PDF"></button>
                 </div>
                 <p id="inventory-summary-totals" class="purchase-info">Mostrando saldos actuales del inventario.</p>
                 <div id="inventory-summary-list" class="purchase-history"></div>
@@ -1741,8 +1754,8 @@
                   </div>
                 </div>
                 <div class="actions">
-                  <button type="button" id="export-inventory-kardex-excel" class="secondary-btn">Exportar Excel</button>
-                  <button type="button" id="export-inventory-kardex-pdf" class="secondary-btn">Exportar PDF</button>
+                  <button type="button" id="export-inventory-kardex-excel" class="secondary-btn icon-only-btn icon-export-excel" aria-label="Exportar Excel" title="Exportar Excel"></button>
+                  <button type="button" id="export-inventory-kardex-pdf" class="secondary-btn icon-only-btn icon-export-pdf" aria-label="Exportar PDF" title="Exportar PDF"></button>
                 </div>
                 <div id="inventory-kardex-list" class="purchase-history"></div>
               </div>
@@ -1778,7 +1791,7 @@
                   </div>
                   <div class="actions">
                     <button type="submit">Guardar inventario inicial</button>
-                    <button type="button" id="cancel-inventory-initial-edit" class="secondary-btn field-hidden">Cancelar edicion</button>
+                    <button type="button" id="cancel-inventory-initial-edit" class="secondary-btn icon-only-btn icon-close field-hidden" aria-label="Cancelar edicion" title="Cancelar edicion"></button>
                   </div>
                 </form>
                 <p class="status" id="inventory-initial-status">Registra una carga inicial para sumar existencias al inventario actual.</p>
@@ -1824,128 +1837,177 @@
                 <p class="status" id="inventory-adjustment-status">Usa los ajustes para corregir diferencias por entrada o salida de stock.</p>
               </div>
 
-              <div id="inventory-production-panel" class="purchase-subpanel">
-                <h3>Produccion interna</h3>
-                <form id="production-form" autocomplete="off">
+              <div id="inventory-production-panel" class="purchase-subpanel operational-panel production-workspace">
+                <div class="module-section-header">
+                  <div>
+                    <p class="module-eyebrow">Inventario</p>
+                    <h3>Produccion interna</h3>
+                  </div>
+                </div>
+
+                <section class="simple-panel production-entry-panel">
+                  <div class="simple-panel-header">
+                    <div>
+                      <h4>Nueva produccion</h4>
+                    </div>
+                  </div>
+                  <form id="production-form" autocomplete="off">
+                    <div class="form-grid production-form-grid">
+                      <div class="field production-target-field">
+                        <label for="production-target-product">Producto final</label>
+                        <select id="production-target-product" class="production-target-product-source" required></select>
+                      </div>
+                      <div class="field">
+                        <label for="production-date">Fecha</label>
+                        <input type="date" id="production-date" required />
+                      </div>
+                      <div class="field">
+                        <label for="production-quantity">Cantidad producida</label>
+                        <input type="number" id="production-quantity" min="0.01" step="0.01" placeholder="0" required />
+                      </div>
+                      <div class="field">
+                        <label for="production-waste">Merma</label>
+                        <input type="number" id="production-waste" min="0" step="0.01" placeholder="0" />
+                      </div>
+                      <div class="field production-note-field">
+                        <label for="production-note">Observacion</label>
+                        <input type="text" id="production-note" placeholder="Ej. Se ajusto azucar por maduracion de la fruta" />
+                      </div>
+                    </div>
+
+                    <div class="subsection-title">
+                      <div>
+                        <h4>Ingredientes usados</h4>
+                      </div>
+                    </div>
+                    <div class="production-ingredient-picker-bar">
+                      <div class="field">
+                        <label for="production-ingredient-picker">Buscar ingrediente</label>
+                        <select id="production-ingredient-picker" class="production-ingredient-picker-source"></select>
+                      </div>
+                      <button type="button" id="add-production-ingredient" class="secondary-btn icon-leading-btn icon-add">Ingrediente</button>
+                    </div>
+                    <div id="production-ingredients" class="purchase-lines production-lines"></div>
+
+                    <div class="actions production-actions">
+                      <button type="button" id="cancel-production-edit" class="secondary-btn icon-only-btn icon-close field-hidden" aria-label="Cancelar edicion" title="Cancelar edicion"></button>
+                      <button type="submit">Guardar produccion</button>
+                    </div>
+                  </form>
+                  <p class="status panel-status" id="production-status">Listo para registrar produccion.</p>
+                </section>
+
+                <section class="simple-panel production-history-panel">
+                  <div class="simple-panel-header">
+                    <div>
+                      <h4>Historial</h4>
+                    </div>
+                  </div>
+                  <div class="form-grid inventory-toolbar production-filter-grid">
+                    <div class="field">
+                      <label for="production-filter-search">Buscar</label>
+                      <input type="search" id="production-filter-search" placeholder="Documento, producto u observacion" autocomplete="off" />
+                    </div>
+                    <div class="field">
+                      <label for="production-filter-product">Producto final</label>
+                      <select id="production-filter-product">
+                        <option value="all">Todos</option>
+                      </select>
+                    </div>
+                    <div class="field">
+                      <label for="production-filter-date-mode">Fechas</label>
+                      <select id="production-filter-date-mode">
+                        <option value="all">Todas</option>
+                        <option value="range">Rango</option>
+                      </select>
+                    </div>
+                    <div class="field field-hidden" id="production-filter-date-start-field">
+                      <label for="production-filter-date-start">Fecha desde</label>
+                      <input type="date" id="production-filter-date-start" />
+                    </div>
+                    <div class="field field-hidden" id="production-filter-date-end-field">
+                      <label for="production-filter-date-end">Fecha hasta</label>
+                      <input type="date" id="production-filter-date-end" />
+                    </div>
+                    <div class="field production-filter-action">
+                      <label>&nbsp;</label>
+                      <button type="button" id="clear-production-filters" class="secondary-btn icon-only-btn icon-clear" aria-label="Limpiar filtros" title="Limpiar filtros"></button>
+                    </div>
+                  </div>
+                  <div id="production-records" class="purchase-history production-history"></div>
+                </section>
+              </div>
+            </div>
+          </div>
+
+          <div id="security-user-modal" class="product-modal field-hidden" aria-hidden="true">
+            <div class="product-modal-dialog security-user-modal-dialog" role="dialog" aria-modal="true" aria-labelledby="security-user-modal-title">
+              <div class="product-modal-header">
+                <div>
+                  <h3 id="security-user-modal-title">Crear usuario</h3>
+                  <p class="field-help" id="security-user-modal-help">Define el acceso y los modulos disponibles.</p>
+                </div>
+                <button type="button" id="close-security-user-modal" class="secondary-btn product-modal-close" aria-label="Cerrar">×</button>
+              </div>
+              <div class="product-modal-body">
+                <form id="security-user-form" autocomplete="off">
                   <div class="form-grid">
                     <div class="field">
-                      <label for="production-target-product">Producto final</label>
-                      <select id="production-target-product" required></select>
+                      <label for="security-user-name">Nombre</label>
+                      <input type="text" id="security-user-name" placeholder="Ej. Ana Lopez" required />
                     </div>
                     <div class="field">
-                      <label for="production-date">Fecha</label>
-                      <input type="date" id="production-date" required />
+                      <label for="security-user-username">Usuario</label>
+                      <input type="text" id="security-user-username" placeholder="Ej. ana" required />
                     </div>
                     <div class="field">
-                      <label for="production-quantity">Cantidad producida</label>
-                      <input type="number" id="production-quantity" min="0.01" step="0.01" placeholder="0" required />
+                      <label for="security-user-password">Contrasena</label>
+                      <input type="password" id="security-user-password" placeholder="Minimo 6 caracteres" required />
+                    </div>
+                    <div class="field field-hidden" id="security-user-active-field">
+                      <label for="security-user-active">Estado</label>
+                      <select id="security-user-active">
+                        <option value="true">Activo</option>
+                        <option value="false">Inactivo</option>
+                      </select>
                     </div>
                     <div class="field">
-                      <label for="production-waste">Merma</label>
-                      <input type="number" id="production-waste" min="0" step="0.01" placeholder="0" />
-                    </div>
-                    <div class="field product-field-span-2">
-                      <label for="production-note">Observacion</label>
-                      <input type="text" id="production-note" placeholder="Ej. Se ajusto azucar por maduracion de la fruta" />
+                      <label for="security-user-role">Rol</label>
+                      <select id="security-user-role">
+                        <option value="user">Usuario</option>
+                        <option value="admin">Administrador</option>
+                      </select>
                     </div>
                   </div>
-
-                  <div class="purchase-line-header" style="margin-top: 8px;">
-                    <h4>Materias primas usadas</h4>
+                  <div class="field" style="margin-top: 10px;">
+                    <label>Que puede ver</label>
+                    <div id="security-create-permissions" class="permission-grid"></div>
                   </div>
-                  <div id="production-ingredients" class="purchase-lines"></div>
-
-                  <div class="actions">
-                    <button type="button" id="add-production-ingredient" class="secondary-btn">Agregar ingrediente</button>
-                    <button type="submit">Guardar produccion</button>
-                    <button type="button" id="cancel-production-edit" class="secondary-btn field-hidden">Cancelar edicion</button>
+                  <div class="actions security-modal-actions">
+                    <button type="button" id="cancel-security-user-edit" class="secondary-btn">Cancelar</button>
+                    <button type="submit" id="security-user-submit">Crear usuario</button>
                   </div>
                 </form>
-                <p class="status" id="production-status">Registra produccion libre, con ingredientes reales, para descontar materia prima y crear stock del producto final.</p>
-                <div class="form-grid inventory-toolbar" style="margin-top: 14px;">
-                  <div class="field">
-                    <label for="production-filter-search">Buscar</label>
-                    <input type="search" id="production-filter-search" placeholder="Documento, producto u observacion" autocomplete="off" />
-                  </div>
-                  <div class="field">
-                    <label for="production-filter-product">Producto final</label>
-                    <select id="production-filter-product">
-                      <option value="all">Todos</option>
-                    </select>
-                  </div>
-                  <div class="field">
-                    <label for="production-filter-date-mode">Fechas</label>
-                    <select id="production-filter-date-mode">
-                      <option value="all">Todas</option>
-                      <option value="range">Rango</option>
-                    </select>
-                  </div>
-                  <div class="field field-hidden" id="production-filter-date-start-field">
-                    <label for="production-filter-date-start">Fecha desde</label>
-                    <input type="date" id="production-filter-date-start" />
-                  </div>
-                  <div class="field field-hidden" id="production-filter-date-end-field">
-                    <label for="production-filter-date-end">Fecha hasta</label>
-                    <input type="date" id="production-filter-date-end" />
-                  </div>
-                </div>
-                <div class="actions" style="margin-top: 6px;">
-                  <button type="button" id="clear-production-filters" class="secondary-btn">Limpiar filtros</button>
-                </div>
-                <div id="production-records" class="purchase-history"></div>
+                <p class="status" id="security-user-status">Crea usuarios y define que modulos estaran visibles para cada uno.</p>
               </div>
             </div>
           </div>
 
           <div id="module-seguridad" class="module-panel field-hidden">
             <div class="ingreso-card">
-              <div class="security-layout">
-                <section class="ingreso-card" style="margin: 0;">
-                  <h3>Crear usuario</h3>
-                  <form id="security-user-form" autocomplete="off">
-                    <div class="form-grid">
-                      <div class="field">
-                        <label for="security-user-name">Nombre</label>
-                        <input type="text" id="security-user-name" placeholder="Ej. Ana López" required />
-                      </div>
-                      <div class="field">
-                        <label for="security-user-username">Usuario</label>
-                        <input type="text" id="security-user-username" placeholder="Ej. ana" required />
-                      </div>
-                      <div class="field">
-                        <label for="security-user-password">Contraseña</label>
-                        <input type="password" id="security-user-password" placeholder="Mínimo 6 caracteres" required />
-                      </div>
-                      <div class="field">
-                        <label for="security-user-role">Rol</label>
-                        <select id="security-user-role">
-                          <option value="user">Usuario</option>
-                          <option value="admin">Administrador</option>
-                        </select>
-                      </div>
-                    </div>
-                    <div class="field" style="margin-top: 10px;">
-                      <label>Qué puede ver</label>
-                      <div id="security-create-permissions" class="permission-grid"></div>
-                    </div>
-                    <div class="actions">
-                      <button type="submit">Crear usuario</button>
-                    </div>
-                  </form>
-                  <p class="status" id="security-user-status">Crea usuarios y define qué módulos estarán visibles para cada uno.</p>
-                </section>
-
-                <section class="ingreso-card" style="margin: 0;">
-                  <div style="display: flex; justify-content: space-between; gap: 12px; align-items: center; flex-wrap: wrap;">
-                    <div>
-                      <h3 style="margin-bottom: 6px;">Usuarios registrados</h3>
-                      <p class="field-help" style="margin: 0;">Puedes cambiar rol, estado, contraseña y visibilidad por módulo.</p>
-                    </div>
-                    <button type="button" id="security-refresh-users" class="secondary-btn">Actualizar</button>
+              <section class="security-shell">
+                <div class="security-toolbar">
+                  <div>
+                    <h3>Usuarios registrados</h3>
+                    <p class="field-help">Administra accesos, estado y modulos visibles.</p>
                   </div>
-                  <div id="security-users-list" class="security-user-list" style="margin-top: 18px;"></div>
-                </section>
-              </div>
+                  <div class="security-toolbar-actions">
+                    <button type="button" id="security-refresh-users" class="secondary-btn icon-only-btn icon-refresh" aria-label="Actualizar" title="Actualizar"></button>
+                    <button type="button" id="open-security-user-modal" class="icon-leading-btn icon-add">Usuario</button>
+                  </div>
+                </div>
+                <div id="security-users-list" class="security-user-list"></div>
+              </section>
             </div>
           </div>
         </main>
