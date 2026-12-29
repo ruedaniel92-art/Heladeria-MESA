@@ -5,13 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Heladería MESA</title>
   <link rel="stylesheet" href="/assets/css/app.css" />
+  <link rel="stylesheet" href="/assets/css/mesa.css" />
 </head>
 <body class="auth-locked">
   <div id="auth-shell" class="auth-shell">
     <div class="auth-card">
       <section class="auth-hero">
         <div>
-          <h2>Heladería MESA</h2>
+          <svg class="mesa-mark" viewBox="0 0 36 40" fill="none" aria-hidden="true"><path d="M5 16a13 13 0 0 1 26 0" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/><path d="M6 16h24L18 37Z" fill="currentColor"/><path d="M11 21h13l-3 5h-7z" fill="#102334"/><path d="M12 11q2-3 5-3" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg><h2>Heladería MESA</h2>
           <p>Acceso seguro al sistema.</p>
         </div>
       </section>
@@ -74,7 +75,7 @@
     <section class="panel">
       <button type="button" id="mobile-nav-backdrop" class="mobile-nav-backdrop" aria-label="Cerrar menú lateral"></button>
       <div class="mobile-nav-bar">
-        <button type="button" id="mobile-nav-toggle" class="secondary-btn mobile-nav-toggle" aria-controls="app-sidebar" aria-expanded="false">☰ Menú</button>
+        <button type="button" id="mobile-nav-toggle" class="secondary-btn mobile-nav-toggle" aria-controls="app-sidebar" aria-expanded="false"><span aria-hidden="true">☰</span> Menú</button>
         <div class="mobile-nav-bar-copy">
           <strong>Heladería MESA</strong>
           <span id="mobile-nav-current-module">Dashboard</span>
@@ -83,14 +84,15 @@
       <div class="module-layout">
         <aside class="sidebar" id="app-sidebar">
           <div class="sidebar-brand sidebar-brand-row">
+            <svg class="mesa-mark" viewBox="0 0 36 40" fill="none" aria-hidden="true"><path d="M5 16a13 13 0 0 1 26 0" stroke="currentColor" stroke-width="3.4" stroke-linecap="round"/><path d="M6 16h24L18 37Z" fill="currentColor"/><path d="M11 21h13l-3 5h-7z" fill="#102334"/><path d="M12 11q2-3 5-3" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>
             <div class="sidebar-brand-copy">
-              <h1>Heladería MESA</h1>
+              <h1><span>Heladería</span> MESA</h1>
               <div id="environment-indicator" class="environment-indicator is-loading">Detectando entorno...</div>
             </div>
             <button type="button" id="mobile-nav-close" class="secondary-btn mobile-nav-close" aria-label="Cerrar menú">×</button>
           </div>
           <div class="nav-stack">
-            <div id="section-nav" class="section-nav" role="tablist" aria-label="Secciones principales"></div>
+            <div id="section-nav" class="section-nav" role="navigation" aria-label="Secciones principales"></div>
             <div class="module-nav internal-module-nav" role="tablist" aria-hidden="true">
               <button class="module-tab active" data-tab="dashboard">Dashboard</button>
               <button class="module-tab" data-tab="ingreso">Ingreso de productos</button>
@@ -108,10 +110,10 @@
               <button type="button" id="user-menu-toggle" class="user-menu-toggle" aria-haspopup="true" aria-expanded="false">
                 <span class="user-menu-avatar" aria-hidden="true">A</span>
                 <span class="user-menu-summary">
-                  <span class="sidebar-session-label">Sesion activa</span>
+                  <span class="sidebar-session-label">Sesión activa</span>
                   <strong id="session-user-name" class="sidebar-session-user">Sin sesion</strong>
                 </span>
-                <span class="user-menu-caret" aria-hidden="true">v</span>
+                <span class="user-menu-caret" aria-hidden="true"></span>
               </button>
               <div id="user-menu-panel" class="user-menu-panel field-hidden" role="menu">
                 <div class="user-menu-details">
@@ -119,7 +121,8 @@
                   <strong id="session-user-meta" class="sidebar-session-meta">Acceso restringido</strong>
                 </div>
                 <button type="button" id="theme-toggle" class="secondary-btn user-menu-action" role="menuitem">Cambiar tema</button>
-                <button type="button" id="logout-button" class="secondary-btn user-menu-action danger" role="menuitem">Cerrar sesion</button>
+                <button type="button" id="scanner-toggle" class="secondary-btn user-menu-action" role="menuitemcheckbox" aria-checked="false" title="Lector USB o Bluetooth en este navegador">Lector permanente <span id="scanner-state">No</span></button>
+                <button type="button" id="logout-button" class="secondary-btn user-menu-action danger" role="menuitem">Cerrar sesión</button>
               </div>
             </div>
           </div>        </aside>
@@ -130,8 +133,9 @@
               <span id="section-kicker" class="section-kicker">Dashboard</span>
               <h2 id="section-title">Dashboard</h2>
             </div>
-            <div id="section-subnav" class="section-subnav" aria-label="Opciones de la seccion"></div>
+            <div id="section-subnav" class="section-subnav" role="navigation" aria-label="Opciones de la sección"></div>
           </section>
+          <div id="closure-alert" role="status" hidden></div>
           <div id="module-dashboard" class="module-panel active">
             <div class="ingreso-card">
               <div class="purchase-tabs">
@@ -196,7 +200,7 @@
                   <section class="dashboard-sheet-section">
                     <article class="dashboard-card dashboard-feature-card">
                       <div class="dashboard-section-header">
-                        <h4>Historial comparativo de ventas</h4>
+                        <h4>Ventas por mes</h4>
                         <span>Últimos 3 meses</span>
                       </div>
                       <div id="dashboard-sales-comparison" class="dashboard-sales-comparison"></div>
@@ -206,7 +210,7 @@
                   <section class="dashboard-sheet-section">
                     <article class="dashboard-card dashboard-feature-card">
                       <div class="dashboard-section-header">
-                        <h4>Top productos vendidos</h4>
+                        <h4>Productos más vendidos</h4>
                         <span>Por cantidad vendida</span>
                       </div>
                       <div id="dashboard-top-products" class="dashboard-list"></div>
@@ -334,7 +338,7 @@
                 <div class="ingreso-products-toolbar">
                   <div>
                     <h3>Productos registrados</h3>
-                    <p class="status" id="status-text">Los productos se cargan automáticamente desde tu backend.</p>
+                    <p class="status" id="status-text">Buscá por nombre para consultar o editar un producto.</p>
                     <div class="ingreso-products-search">
                       <input type="search" id="product-search" placeholder="Buscar producto registrado" autocomplete="off" />
                     </div>
@@ -363,6 +367,12 @@
                           <div class="field product-field-span-2">
                             <label for="name">Nombre</label>
                             <input type="text" id="name" name="name" placeholder="Ej. Vainilla Premium" required />
+                          </div>
+                          <div class="field product-field-span-2">
+                            <label for="barcode">Código de barras (opcional)</label>
+                            <div class="code-entry"><input type="text" id="barcode" name="barcode" maxlength="64" autocomplete="off" placeholder="Escaneá o escribí el código" />
+                              <button type="button" class="secondary-btn" id="generate-code">Generar</button>
+                            </div>
                           </div>
                           <div class="field product-field-span-2">
                             <label for="control-mode">Modo de control</label>
@@ -490,7 +500,7 @@
                         <tr>
                           <th>Método de pago</th>
                           <td>
-                            <select id="cash-method" name="cash-method">
+                            <select id="cash-method" aria-label="Medio de pago" name="cash-method">
                               <option value="">Seleccionar</option>
                               <option value="efectivo">Efectivo</option>
                               <option value="tarjeta">Tarjeta</option>
@@ -506,13 +516,13 @@
                         <tr>
                           <th>Monto de salida</th>
                           <td>
-                            <input type="number" id="cash-out" min="0" step="0.01" placeholder="0.00" />
+                            <input type="number" id="cash-out" aria-label="Monto de salida" min="0" step="0.01" placeholder="0.00" />
                           </td>
                         </tr>
                         <tr id="cash-reference-row" class="field-hidden">
                           <th>Referencia</th>
                           <td>
-                            <input type="text" id="cash-reference" placeholder="No. referencia" />
+                            <input type="text" id="cash-reference" aria-label="Referencia del pago" placeholder="No. referencia" />
                           </td>
                         </tr>
                         <tr id="cash-mixed-row" class="field-hidden">
@@ -723,7 +733,7 @@
 
               <div id="sale-new" class="purchase-subpanel active">
                 <div class="daily-toolbar">
-                  <h3>Ventas</h3>
+                  <h3>Datos de la venta</h3>
                   <button type="button" id="daily-open" class="secondary-btn" hidden>Consolidar día</button>
                 </div>
                 <form id="sale-form" autocomplete="off">
@@ -758,7 +768,7 @@
                   <div id="sale-caja-backdrop" class="purchase-caja-backdrop field-hidden" aria-hidden="true"></div>
                   <div class="purchase-caja-float field-hidden" id="sale-caja-float">
                     <div class="purchase-caja-header">
-                      <h4>Cuadre de caja venta</h4>
+                      <h4>Cobro de la venta</h4>
                       <button type="button" id="close-sale-caja" class="secondary-btn icon-only-btn icon-close" aria-label="Cerrar" title="Cerrar"></button>
                     </div>
                     <table class="cash-table">
@@ -766,7 +776,7 @@
                         <tr>
                           <th>Método de pago</th>
                           <td>
-                            <select id="sale-cash-method">
+                            <select id="sale-cash-method" aria-label="Medio de cobro">
                               <option value="">Seleccionar</option>
                               <option value="efectivo">Efectivo</option>
                               <option value="tarjeta">Tarjeta</option>
@@ -781,7 +791,7 @@
                         </tr>
                         <tr>
                           <th>Monto recibido</th>
-                          <td><input type="number" id="sale-cash-received" min="0" step="0.01" placeholder="0.00" /></td>
+                          <td><input type="number" id="sale-cash-received" aria-label="Monto recibido" min="0" step="0.01" placeholder="0.00" /></td>
                         </tr>
                         <tr>
                           <th>Vuelto</th>
@@ -789,7 +799,7 @@
                         </tr>
                         <tr id="sale-cash-reference-row" class="field-hidden">
                           <th>Referencia</th>
-                          <td><input type="text" id="sale-cash-reference" placeholder="No. referencia" /></td>
+                          <td><input type="text" id="sale-cash-reference" aria-label="Referencia del cobro" placeholder="No. referencia" /></td>
                         </tr>
                         <tr id="sale-cash-mixed-row" class="field-hidden">
                           <th>Detalle mixto</th>
@@ -1325,6 +1335,16 @@
                       <input id="fund-card-rate" type="number" min="0" max="100" step="0.01" placeholder="0" />
                     </div>
                     <div class="field">
+                      <label for="closure-hours">Cierre automático de envases</label>
+                      <select id="closure-hours">
+                        <option value="0">Inmediato</option>
+                        <option value="24">24 horas</option>
+                        <option value="48" selected>48 horas</option>
+                        <option value="72">72 horas</option>
+                      </select>
+                      <small>Aplica a los próximos cierres de baldes, toppings y salsas.</small>
+                    </div>
+                    <div class="field">
                       <label for="fund-minimum-cash">Fondo mínimo de caja</label>
                       <input type="number" id="fund-minimum-cash" min="0" step="0.01" placeholder="Ej. 2000" required />
                     </div>
@@ -1521,21 +1541,7 @@
                     <h4>Historial de baldes</h4>
                     <div id="bucket-history-list"></div>
                   </div>
-                  <div class="summary-grid" style="margin-top: 18px;">
-                    <div class="summary-card">
-                      <strong>1</strong>
-                      <span>Crea sabores y enlázalos a su balde</span>
-                    </div>
-                    <div class="summary-card">
-                      <strong>2</strong>
-                      <span>Indica cuántas pelotas lleva cada producto</span>
-                    </div>
-                    <div class="summary-card">
-                      <strong>3</strong>
-                      <span>Cierra el balde para ver el rendimiento real</span>
-                    </div>
-                  </div>
-                  <p class="field-help">Las ventas de helado por sabores solo usan el balde activo de cada sabor. Cuando cierres un balde, verás cuántas porciones reales salieron y cuántos días estuvo abierto.</p>
+                  <p class="field-help">Cerrá cada envase cuando se termine. Si cargás la hoja más tarde, elegí la fecha de la venta. El historial indica hasta cuándo podés hacerlo sin autorización adicional.</p>
                 </div>
               </div>
             </div>
@@ -1592,21 +1598,7 @@
                     <h4>Historial de toppings</h4>
                     <div id="topping-control-history-list"></div>
                   </div>
-                  <div class="summary-grid" style="margin-top: 18px;">
-                    <div class="summary-card">
-                      <strong>1</strong>
-                      <span>Registra toppings y enlázalos a su materia prima</span>
-                    </div>
-                    <div class="summary-card">
-                      <strong>2</strong>
-                      <span>Abre el topping que vas a usar en venta</span>
-                    </div>
-                    <div class="summary-card">
-                      <strong>3</strong>
-                      <span>Cierra el control para ver el consumo real</span>
-                    </div>
-                  </div>
-                  <p class="field-help">Las ventas solo permiten toppings con control activo y compra ligada disponible. Cuando cierres un topping, verás cuántas porciones reales salieron y cuántas ventas lo usaron.</p>
+                  <p class="field-help">Cerrá cada envase cuando se termine. Si cargás la hoja más tarde, elegí la fecha de la venta. El historial indica hasta cuándo podés hacerlo sin autorización adicional.</p>
                 </div>
               </div>
             </div>
@@ -1663,21 +1655,7 @@
                     <h4>Historial de salsas</h4>
                     <div id="sauce-control-history-list"></div>
                   </div>
-                  <div class="summary-grid" style="margin-top: 18px;">
-                    <div class="summary-card">
-                      <strong>1</strong>
-                      <span>Registra salsas y enlázalas a su materia prima</span>
-                    </div>
-                    <div class="summary-card">
-                      <strong>2</strong>
-                      <span>Abre la salsa que vas a usar en venta</span>
-                    </div>
-                    <div class="summary-card">
-                      <strong>3</strong>
-                      <span>Cierra el control para ver el consumo real</span>
-                    </div>
-                  </div>
-                  <p class="field-help">Las ventas solo permiten salsas, aderezos o crema batida con control activo y compra ligada disponible. Cuando cierres el control, verás cuántas porciones reales salieron y cuántas ventas lo usaron.</p>
+                  <p class="field-help">Cerrá cada envase cuando se termine. Si cargás la hoja más tarde, elegí la fecha de la venta. El historial indica hasta cuándo podés hacerlo sin autorización adicional.</p>
                 </div>
               </div>
             </div>
