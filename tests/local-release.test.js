@@ -259,6 +259,18 @@ module.exports = [
     assert.equal(month.salesCount, 1);
   } },
 
+  { name: "el kardex respeta la hora cuando se registra en compras y ventas", async run() {
+    const { createInventoryModule } = await frontend("inventory");
+    const p = { id:"a", nombre:"Cono", stock:1, modoControl:"directo" };
+    const state = { inventoryMovements:[], purchases:["09","15"].map(hour => ({
+      fecha:"2026-04-11T"+hour+":00:00-06:00", items:[{id:p.id,cantidad:1,costo:8}]
+    })), sales:[{fecha:"2026-04-11T10:00:00-06:00",items:[{id:p.id,cantidad:1}]}] };
+    const inventory = createInventoryModule({ state, findProductById:()=>p, findProductByIdOrName:()=>p,
+      getInventoryStockIncrement:()=>1, getInventoryUnitCostFromPurchaseItem:()=>8, productUsesRecipe:()=>false,
+      renderInventoryModeLabel:()=>"", consumeInventoryLayersPeps:()=>({totalCost:8}) });
+    assert.deepEqual(inventory.buildInventoryKardexMovements(p.id).map(m=>m.balance),[1,0,1]);
+  } },
+
   { name: "el kardex aplica la entrada antes de la venta del mismo dia", async run() {
     const { createInventoryModule } = await frontend("inventory");
     const product = { id: "a", nombre: "Cono", stock: 0, modoControl: "directo" };

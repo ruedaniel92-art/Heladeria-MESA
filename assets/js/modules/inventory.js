@@ -107,6 +107,17 @@ export function createInventoryModule(context) {
     return cutoffDate;
   }
 
+  // The API encodes a business day without a time as midnight UTC.
+  // Undated-in-time entries precede timed activity, and day totals follow it.
+  function movementTime(movement) {
+    if (!movement.date) return 0;
+    const date = businessDate(movement.date);
+    if (movement.output > 0 && /^\d{4}-\d{2}-\d{2}(?:T00:00:00(?:\.000)?Z)?$/.test(movement.date)) {
+      return date.setHours(23, 59, 59, 999);
+    }
+    return date.getTime();
+  }
+
   function buildInventoryKardexMovements(productId) {
     const producto = findProductById(productId);
     if (!producto) {
@@ -307,7 +318,7 @@ export function createInventoryModule(context) {
     return movements
       .map((movement, index) => ({
         ...movement,
-        sortTimestamp: movement.date ? businessDate(movement.date).getTime() : 0,
+        sortTimestamp: movementTime(movement),
         index
       }))
       .sort((left, right) => {
@@ -383,8 +394,8 @@ export function createInventoryModule(context) {
         return matchesStart && matchesEnd;
       })
       .sort((left, right) => {
-        const leftTime = left.date ? businessDate(left.date).getTime() : 0;
-        const rightTime = right.date ? businessDate(right.date).getTime() : 0;
+        const leftTime = left.sortTimestamp;
+        const rightTime = right.sortTimestamp;
         if (leftTime !== rightTime) {
           return leftTime - rightTime;
         }
