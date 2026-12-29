@@ -1,3 +1,4 @@
+    import { businessDate } from './core/business-date.js';
     import {
       AUTH_ACTIVITY_WRITE_THROTTLE_MS,
       AUTH_INACTIVITY_LIMIT_MS,
@@ -26,8 +27,16 @@
       syncDynamicTableExport
     } from './core/export.js';
     import {
+      calculateSaleAddonsTotal,
+      calculateSaleComponentsTotal
+    } from './core/sales-calculations.js';
+    import {
       buildDefaultModulePermissions,
-      normalizeModulePermissions
+      buildDefaultTabPermissions,
+      MODULE_TAB_PERMISSION_KEYS,
+      MODULE_TAB_PERMISSION_LABELS,
+      normalizeModulePermissions,
+      normalizeTabPermissions
     } from './core/permissions.js';
     import { createInitialState } from './core/state.js';
     import { createSearchablePicker } from './core/searchable-picker.js';
@@ -36,7 +45,7 @@
     import { createFlavorsModule } from './modules/flavors.js';
     import { createInventoryModule } from './modules/inventory.js';
     import { createPaymentsModule } from './modules/payments.js';
-    import { createSalesComposerModule } from './modules/sales-composer.js';
+    import { createSalesComposerModule, validInvoiceAmounts } from './modules/sales-composer.js';
     import { createPurchasesModule } from './modules/purchases.js';
     import { createSalesModule } from './modules/sales.js';
 
@@ -128,6 +137,11 @@
       statusText,
       loadingText,
       tabs,
+      sectionNav,
+      sectionContext,
+      sectionKicker,
+      sectionTitle,
+      sectionSubnav,
       modulePanels,
       productForm,
       purchaseForm,
@@ -586,14 +600,25 @@
       mobileNavToggleButton,
       mobileNavCloseButton,
       mobileNavCurrentModule,
+      userMenu,
+      userMenuToggle,
+      userMenuPanel,
       logoutButton,
       themeToggleButton,
       environmentIndicator,
+      securityUserModal,
+      openSecurityUserModalButton,
+      closeSecurityUserModalButton,
+      cancelSecurityUserEditButton,
+      securityUserModalTitle,
+      securityUserSubmitButton,
       securityUserForm,
       securityUserNameInput,
       securityUserUsernameInput,
       securityUserPasswordInput,
       securityUserRoleInput,
+      securityUserActiveField,
+      securityUserActiveInput,
       securityCreatePermissions,
       securityUserStatus,
       securityUsersList,
@@ -622,6 +647,7 @@
     let editingInventoryInitialMovementId = null;
     let editingProductionId = null;
     let editingPurchasePaymentEntryId = null;
+    let editingSecurityUserId = null;
     let getEditingFlavorId = () => null;
     let getEditingToppingId = () => null;
     let getEditingSauceId = () => null;
@@ -753,11 +779,69 @@
     }
 
     function getCurrentUserPermissions() {
-      return normalizeModulePermissions(state.auth.user?.permissions, state.auth.user?.role || 'user');
+      const permissions = normalizeModulePermissions(state.auth.user?.permissions, state.auth.user?.role || 'user');
+      for (const [key, tabs] of Object.entries(getCurrentUserTabPermissions(permissions))) {
+        if (!Object.values(tabs).some(Boolean)) permissions[key] = false;
+      }
+      return permissions;
+    }
+
+    function getCurrentUserTabPermissions(modulePermissions = getCurrentUserPermissions()) {
+      return normalizeTabPermissions(state.auth.user?.tabPermissions, state.auth.user?.role || 'user', modulePermissions);
     }
 
     function canAccessModule(moduleName) {
       return Boolean(getCurrentUserPermissions()[moduleName]);
+    }
+
+    function canAccessSubroute(moduleName, subroute, modulePermissions = getCurrentUserPermissions(), tabPermissions = getCurrentUserTabPermissions(modulePermissions)) {
+      const normalizedSubroute = String(subroute || '').trim();
+      const validSubroutes = VALID_SUBROUTES[moduleName];
+      if (!validSubroutes || !normalizedSubroute) {
+        return true;
+      }
+      if (!validSubroutes.includes(normalizedSubroute)) {
+        return false;
+      }
+      if (!modulePermissions[moduleName]) {
+        return false;
+      }
+      return Boolean(tabPermissions?.[moduleName]?.[normalizedSubroute]);
+    }
+
+    function getFirstAccessibleSubroute(moduleName, preferredSubroute = '', modulePermissions = getCurrentUserPermissions(), tabPermissions = getCurrentUserTabPermissions(modulePermissions)) {
+      const validSubroutes = VALID_SUBROUTES[moduleName];
+      if (!validSubroutes || !validSubroutes.length) {
+        return '';
+      }
+      const preferred = String(preferredSubroute || '').trim().toLowerCase();
+      if (preferred && canAccessSubroute(moduleName, preferred, modulePermissions, tabPermissions)) {
+        return preferred;
+      }
+      return validSubroutes.find(subroute => canAccessSubroute(moduleName, subroute, modulePermissions, tabPermissions)) || validSubroutes[0];
+    }
+
+    function canAccessSectionItem(item, modulePermissions = getCurrentUserPermissions(), tabPermissions = getCurrentUserTabPermissions(modulePermissions)) {
+      if (!item || !modulePermissions[item.moduleName]) {
+        return false;
+      }
+      if (Array.isArray(item.subroutes)) {
+        return item.subroutes.some(subroute => canAccessSubroute(item.moduleName, subroute, modulePermissions, tabPermissions));
+      }
+      if (!item.subroute) {
+        return true;
+      }
+      return canAccessSubroute(item.moduleName, item.subroute, modulePermissions, tabPermissions);
+    }
+
+    function getSectionItemTargetSubroute(item, modulePermissions = getCurrentUserPermissions(), tabPermissions = getCurrentUserTabPermissions(modulePermissions)) {
+      if (!item) {
+        return '';
+      }
+      if (Array.isArray(item.subroutes)) {
+        return getFirstAccessibleSubroute(item.moduleName, item.subroute || item.subroutes[0] || '', modulePermissions, tabPermissions);
+      }
+      return getFirstAccessibleSubroute(item.moduleName, item.subroute || '', modulePermissions, tabPermissions);
     }
 
     function getFirstAccessibleModule(preferredTab = 'dashboard') {
@@ -778,6 +862,144 @@
       inventario: 'summary'
     };
 
+    const PUBLIC_ROUTE_ALIASES = {
+      overview: 'resumen',
+      cashflow: 'flujo',
+      'income-statement': 'estado-resultados',
+      new: 'nuevo',
+      registro: 'registro',
+      payables: 'cuentas-por-pagar',
+      receivables: 'cuentas-por-cobrar',
+      pending: 'pendientes-tarjeta',
+      catalog: 'clasificaciones',
+      cash: 'efectivo',
+      bank: 'bancos',
+      transfers: 'traslados',
+      settings: 'configuracion',
+      external: 'deudas-externas',
+      flavors: 'sabores',
+      toppings: 'toppings',
+      sauces: 'salsas',
+      summary: 'resumen',
+      kardex: 'kardex',
+      initial: 'inventario-inicial',
+      adjustments: 'ajustes',
+      production: 'produccion'
+    };
+
+    const INTERNAL_SUBROUTE_ALIASES = Object.entries(PUBLIC_ROUTE_ALIASES)
+      .reduce((aliases, [internal, publicName]) => {
+        aliases[publicName] = internal;
+        return aliases;
+      }, {});
+
+    const PUBLIC_ROUTE_ITEMS = [
+      { path: ['dashboard'], moduleName: 'dashboard', subroute: 'overview' },
+      { path: ['dashboard', 'flujo'], moduleName: 'dashboard', subroute: 'cashflow' },
+      { path: ['dashboard', 'estado-resultados'], moduleName: 'dashboard', subroute: 'income-statement' },
+      { path: ['operacion'], moduleName: 'ventas', subroute: 'new' },
+      { path: ['operacion', 'ventas'], moduleName: 'ventas', subroute: 'new' },
+      { path: ['operacion', 'ventas', 'nueva'], moduleName: 'ventas', subroute: 'new' },
+      { path: ['operacion', 'ventas', 'registro'], moduleName: 'ventas', subroute: 'registro' },
+      { path: ['operacion', 'compras'], moduleName: 'compras', subroute: 'new' },
+      { path: ['operacion', 'compras', 'nueva'], moduleName: 'compras', subroute: 'new' },
+      { path: ['operacion', 'compras', 'registro'], moduleName: 'compras', subroute: 'registro' },
+      { path: ['operacion', 'produccion'], moduleName: 'inventario', subroute: 'production' },
+      { path: ['inventario'], moduleName: 'inventario', subroute: 'summary' },
+      { path: ['inventario', 'resumen'], moduleName: 'inventario', subroute: 'summary' },
+      { path: ['inventario', 'kardex'], moduleName: 'inventario', subroute: 'kardex' },
+      { path: ['inventario', 'inicial'], moduleName: 'inventario', subroute: 'initial' },
+      { path: ['inventario', 'inventario-inicial'], moduleName: 'inventario', subroute: 'initial' },
+      { path: ['inventario', 'ajustes'], moduleName: 'inventario', subroute: 'adjustments' },
+      { path: ['finanzas'], moduleName: 'efectivo', subroute: 'cash' },
+      { path: ['finanzas', 'caja'], moduleName: 'efectivo', subroute: 'cash' },
+      { path: ['finanzas', 'efectivo'], moduleName: 'efectivo', subroute: 'cash' },
+      { path: ['finanzas', 'bancos'], moduleName: 'efectivo', subroute: 'bank' },
+      { path: ['finanzas', 'traslados'], moduleName: 'efectivo', subroute: 'transfers' },
+      { path: ['finanzas', 'configuracion'], moduleName: 'efectivo', subroute: 'settings' },
+      { path: ['finanzas', 'pagos'], moduleName: 'pagos', subroute: 'new' },
+      { path: ['finanzas', 'pagos', 'nuevo'], moduleName: 'pagos', subroute: 'new' },
+      { path: ['finanzas', 'pagos', 'registro'], moduleName: 'pagos', subroute: 'registro' },
+      { path: ['finanzas', 'pagos', 'pendientes-tarjeta'], moduleName: 'pagos', subroute: 'pending' },
+      { path: ['finanzas', 'pagos', 'clasificaciones'], moduleName: 'pagos', subroute: 'catalog' },
+      { path: ['finanzas', 'cuentas-por-cobrar'], moduleName: 'ventas', subroute: 'receivables' },
+      { path: ['finanzas', 'cuentas-por-pagar'], moduleName: 'compras', subroute: 'payables' },
+      { path: ['finanzas', 'deudas-externas'], moduleName: 'efectivo', subroute: 'external' },
+      { path: ['catalogos'], moduleName: 'ingreso', subroute: '' },
+      { path: ['catalogos', 'productos'], moduleName: 'ingreso', subroute: '' },
+      { path: ['catalogos', 'sabores'], moduleName: 'sabores', subroute: 'flavors' },
+      { path: ['catalogos', 'toppings'], moduleName: 'sabores', subroute: 'toppings' },
+      { path: ['catalogos', 'salsas'], moduleName: 'sabores', subroute: 'sauces' },
+      { path: ['seguridad'], moduleName: 'seguridad', subroute: '' }
+    ];
+
+    const PUBLIC_ROUTE_MAP = PUBLIC_ROUTE_ITEMS.reduce((map, route) => {
+      map[route.path.join('/')] = route;
+      return map;
+    }, {});
+
+    const SECTION_NAV_ITEMS = [
+      {
+        id: 'dashboard',
+        label: 'Dashboard',
+        items: [
+          { label: 'Resumen', moduleName: 'dashboard', subroute: 'overview' },
+          { label: 'Flujo', moduleName: 'dashboard', subroute: 'cashflow' },
+          { label: 'Resultados', moduleName: 'dashboard', subroute: 'income-statement' }
+        ]
+      },
+      {
+        id: 'operacion',
+        label: 'Operacion',
+        items: [
+          { label: 'Ventas', moduleName: 'ventas', subroute: 'new', subroutes: ['new', 'registro'] },
+          { label: 'Compras', moduleName: 'compras', subroute: 'new', subroutes: ['new', 'registro'] },
+          { label: 'Produccion', moduleName: 'inventario', subroute: 'production' }
+        ]
+      },
+      {
+        id: 'inventario',
+        label: 'Inventario',
+        items: [
+          { label: 'Resumen', moduleName: 'inventario', subroute: 'summary' },
+          { label: 'Kardex', moduleName: 'inventario', subroute: 'kardex' },
+          { label: 'Inicial', moduleName: 'inventario', subroute: 'initial' },
+          { label: 'Ajustes', moduleName: 'inventario', subroute: 'adjustments' }
+        ]
+      },
+      {
+        id: 'finanzas',
+        label: 'Finanzas',
+        items: [
+          { label: 'Caja', moduleName: 'efectivo', subroute: 'cash' },
+          { label: 'Bancos', moduleName: 'efectivo', subroute: 'bank' },
+          { label: 'Traslados', moduleName: 'efectivo', subroute: 'transfers' },
+          { label: 'Config.', moduleName: 'efectivo', subroute: 'settings' },
+          { label: 'Pagos', moduleName: 'pagos', subroute: 'new', subroutes: ['new', 'registro', 'pending', 'catalog'] },
+          { label: 'Por cobrar', moduleName: 'ventas', subroute: 'receivables' },
+          { label: 'Por pagar', moduleName: 'compras', subroute: 'payables' },
+          { label: 'Deudas', moduleName: 'efectivo', subroute: 'external' }
+        ]
+      },
+      {
+        id: 'catalogos',
+        label: 'Catalogos',
+        items: [
+          { label: 'Productos', moduleName: 'ingreso', subroute: '' },
+          { label: 'Sabores', moduleName: 'sabores', subroute: 'flavors' },
+          { label: 'Toppings', moduleName: 'sabores', subroute: 'toppings' },
+          { label: 'Salsas', moduleName: 'sabores', subroute: 'sauces' }
+        ]
+      },
+      {
+        id: 'seguridad',
+        label: 'Seguridad',
+        items: [
+          { label: 'Usuarios', moduleName: 'seguridad', subroute: '' }
+        ]
+      }
+    ];
+
     const VALID_SUBROUTES = {
       dashboard: ['overview', 'cashflow', 'income-statement'],
       compras: ['new', 'registro', 'payables'],
@@ -797,10 +1019,66 @@
       return !validSubroutes || validSubroutes.includes(subroute);
     }
 
+    function normalizePublicPathPart(value = '') {
+      return String(value || '').trim().toLowerCase();
+    }
+
+    function getPublicRouteForInternal(moduleName, subroute = '') {
+      const normalizedSubroute = getFirstAccessibleSubroute(moduleName, isValidSubroute(moduleName, subroute) ? subroute : getDefaultSubroute(moduleName));
+      const route = PUBLIC_ROUTE_ITEMS.find(item => item.moduleName === moduleName && String(item.subroute || '') === String(normalizedSubroute || ''))
+        || PUBLIC_ROUTE_ITEMS.find(item => item.moduleName === moduleName && !item.subroute)
+        || { path: [moduleName, normalizedSubroute].filter(Boolean) };
+      return route.path;
+    }
+
+    function getSectionForRoute(moduleName, subroute = '') {
+      return SECTION_NAV_ITEMS.find(section => section.items.some(item => (
+        item.moduleName === moduleName
+        && (Array.isArray(item.subroutes)
+          ? item.subroutes.includes(subroute)
+          : (String(item.subroute || '') === String(subroute || '') || !item.subroute))
+      ))) || SECTION_NAV_ITEMS[0];
+    }
+
+    function getFirstAccessibleSectionItem(section, modulePermissions = getCurrentUserPermissions(), tabPermissions = getCurrentUserTabPermissions(modulePermissions)) {
+      return section?.items.find(item => canAccessSectionItem(item, modulePermissions, tabPermissions));
+    }
+
+    function getVisibleSectionItems(section, modulePermissions = getCurrentUserPermissions(), tabPermissions = getCurrentUserTabPermissions(modulePermissions)) {
+      return (section?.items || []).filter(item => canAccessSectionItem(item, modulePermissions, tabPermissions));
+    }
+
+    function isSectionItemActive(item, moduleName, subroute = '', modulePermissions = getCurrentUserPermissions(), tabPermissions = getCurrentUserTabPermissions(modulePermissions)) {
+      if (!item || item.moduleName !== moduleName) {
+        return false;
+      }
+      if (!item.subroute) {
+        return !subroute || !isValidSubroute(moduleName, subroute) || !canAccessSubroute(moduleName, subroute, modulePermissions, tabPermissions);
+      }
+      if (Array.isArray(item.subroutes)) {
+        return item.subroutes.includes(subroute) && canAccessSubroute(moduleName, subroute, modulePermissions, tabPermissions);
+      }
+      return item.subroute === subroute && canAccessSubroute(moduleName, subroute, modulePermissions, tabPermissions);
+    }
+
+    function resolvePublicRoute(parts = []) {
+      const normalizedParts = parts.map(normalizePublicPathPart).filter(Boolean);
+      const directRoute = PUBLIC_ROUTE_MAP[normalizedParts.join('/')];
+      if (directRoute) {
+        return { moduleName: directRoute.moduleName, subroute: directRoute.subroute || '' };
+      }
+
+      const [moduleName = '', rawSubroute = ''] = normalizedParts;
+      const legacySubroute = INTERNAL_SUBROUTE_ALIASES[rawSubroute] || rawSubroute;
+      return normalizeRouteParts(moduleName, legacySubroute);
+    }
+
     function normalizeRouteParts(moduleName = '', subroute = '') {
       let normalizedModule = String(moduleName || '').trim().toLowerCase();
       let normalizedSubroute = String(subroute || '').trim().toLowerCase();
       const validModules = ['dashboard', 'ingreso', 'compras', 'ventas', 'pagos', 'efectivo', 'sabores', 'inventario', 'seguridad'];
+      const modulePermissions = getCurrentUserPermissions();
+      const tabPermissions = getCurrentUserTabPermissions(modulePermissions);
 
       if (normalizedModule === 'login') {
         return { moduleName: 'login', subroute: '' };
@@ -809,23 +1087,28 @@
       if (!validModules.includes(normalizedModule)) {
         normalizedModule = getFirstAccessibleModule(state.activeTab || 'dashboard');
       }
-      if (!canAccessModule(normalizedModule)) {
+      if (!modulePermissions[normalizedModule]) {
         normalizedModule = getFirstAccessibleModule(normalizedModule);
       }
-      if (!isValidSubroute(normalizedModule, normalizedSubroute)) {
-        normalizedSubroute = getDefaultSubroute(normalizedModule);
-      }
+      normalizedSubroute = getFirstAccessibleSubroute(normalizedModule, normalizedSubroute || getDefaultSubroute(normalizedModule), modulePermissions, tabPermissions);
       return { moduleName: normalizedModule, subroute: normalizedSubroute };
     }
 
     function parseCurrentRoute() {
       const rawHash = String(window.location.hash || '').replace(/^#\/?/, '');
-      const [moduleName = '', subroute = ''] = rawHash.split('/').map(part => decodeURIComponent(part || ''));
-      return normalizeRouteParts(moduleName, subroute);
+      let parts;
+      try {
+        parts = rawHash.split('/').map(part => decodeURIComponent(part));
+      } catch (error) {
+        if (!(error instanceof URIError)) throw error;
+        return resolvePublicRoute(['login']);
+      }
+      return resolvePublicRoute(parts);
     }
 
     function buildRouteHash(moduleName, subroute = '') {
-      return `#/${encodeURIComponent(moduleName)}${subroute ? `/${encodeURIComponent(subroute)}` : ''}`;
+      const publicPath = getPublicRouteForInternal(moduleName, subroute);
+      return `#/${publicPath.map(part => encodeURIComponent(part)).join('/')}`;
     }
 
     function isAuthenticatedRouteAvailable() {
@@ -873,6 +1156,17 @@
       }
     }
 
+    function setPermissionButtonVisibility(button, allowed) {
+      if (!button) {
+        return;
+      }
+      const isAllowed = Boolean(allowed);
+      button.classList.toggle('field-hidden', !isAllowed);
+      button.hidden = !isAllowed;
+      button.disabled = !isAllowed;
+      button.setAttribute('aria-hidden', isAllowed ? 'false' : 'true');
+    }
+
     function updateDocumentRouteTitle(moduleName, subroute = '') {
       const moduleButton = Array.from(tabs).find(tab => tab.dataset.tab === moduleName);
       const moduleLabel = moduleButton ? moduleButton.textContent.trim() : 'Heladeria MESA';
@@ -896,22 +1190,88 @@
       window.location.hash = nextHash;
     }
 
-    function buildPermissionCheckboxMarkup(namePrefix, permissions, { disabled = false } = {}) {
+    function buildPermissionCheckboxMarkup(namePrefix, permissions, tabPermissions = null, { disabled = false } = {}) {
       const normalizedPermissions = normalizeModulePermissions(permissions, 'user');
-      return MODULE_PERMISSION_KEYS.map(key => `
-        <label class="permission-option">
-          <input type="checkbox" data-permission-key="${escapeHtml(key)}" name="${escapeHtml(namePrefix)}-${escapeHtml(key)}" ${normalizedPermissions[key] ? 'checked' : ''} ${disabled ? 'disabled' : ''} />
-          <span>${escapeHtml(MODULE_PERMISSION_LABELS[key] || key)}</span>
-        </label>
-      `).join('');
+      const normalizedTabPermissions = normalizeTabPermissions(tabPermissions, 'user', normalizedPermissions);
+      return MODULE_PERMISSION_KEYS.map(key => {
+        const tabsForModule = MODULE_TAB_PERMISSION_KEYS[key] || [];
+        const moduleTabsMarkup = tabsForModule.length
+          ? `
+            <div class="permission-tabs-grid">
+              ${tabsForModule.map(subroute => `
+                <label class="permission-option permission-tab-option">
+                  <input
+                    type="checkbox"
+                    data-permission-tab-module="${escapeHtml(key)}"
+                    data-permission-tab-key="${escapeHtml(subroute)}"
+                    name="${escapeHtml(namePrefix)}-${escapeHtml(key)}-${escapeHtml(subroute)}"
+                    ${normalizedTabPermissions?.[key]?.[subroute] ? 'checked' : ''}
+                    ${(disabled || !normalizedPermissions[key]) ? 'disabled' : ''}
+                  />
+                  <span>${escapeHtml(MODULE_TAB_PERMISSION_LABELS?.[key]?.[subroute] || subroute)}</span>
+                </label>
+              `).join('')}
+            </div>
+          `
+          : '';
+
+        return `
+          <div class="permission-module-block" data-permission-module="${escapeHtml(key)}">
+            <label class="permission-option permission-module-option">
+              <input type="checkbox" data-permission-key="${escapeHtml(key)}" name="${escapeHtml(namePrefix)}-${escapeHtml(key)}" ${normalizedPermissions[key] ? 'checked' : ''} ${disabled ? 'disabled' : ''} />
+              <span>${escapeHtml(MODULE_PERMISSION_LABELS[key] || key)}</span>
+            </label>
+            ${moduleTabsMarkup}
+          </div>
+        `;
+      }).join('');
     }
 
-    function collectPermissionValues(scope) {
-      return MODULE_PERMISSION_KEYS.reduce((accumulator, key) => {
+    function collectPermissionValues(scope, role = 'user') {
+      const permissions = MODULE_PERMISSION_KEYS.reduce((accumulator, key) => {
         const input = scope?.querySelector(`[data-permission-key="${key}"]`);
         accumulator[key] = Boolean(input?.checked);
         return accumulator;
       }, {});
+
+      if (String(role || 'user') === 'admin') {
+        return buildDefaultModulePermissions('admin');
+      }
+
+      return normalizeModulePermissions(permissions, role);
+    }
+
+    function collectTabPermissionValues(scope, role = 'user', permissions = collectPermissionValues(scope, role)) {
+      if (String(role || 'user') === 'admin') {
+        return buildDefaultTabPermissions('admin', permissions);
+      }
+
+      const tabPermissions = Object.entries(MODULE_TAB_PERMISSION_KEYS).reduce((accumulator, [moduleName, subroutes]) => {
+        accumulator[moduleName] = subroutes.reduce((subrouteAccumulator, subroute) => {
+          const input = scope?.querySelector(`[data-permission-tab-module="${moduleName}"][data-permission-tab-key="${subroute}"]`);
+          subrouteAccumulator[subroute] = Boolean(input?.checked);
+          return subrouteAccumulator;
+        }, {});
+        return accumulator;
+      }, {});
+
+      return normalizeTabPermissions(tabPermissions, role, permissions);
+    }
+
+    function syncModuleTabPermissionInputs(scope, key, { isAdmin = false } = {}) {
+      const moduleInput = scope?.querySelector(`[data-permission-key="${key}"]`);
+      const moduleEnabled = isAdmin || Boolean(moduleInput?.checked);
+      const tabInputs = scope?.querySelectorAll(`[data-permission-tab-module="${key}"]`) || [];
+
+      tabInputs.forEach((input, index) => {
+        input.disabled = isAdmin || !moduleEnabled;
+        if (isAdmin) {
+          input.checked = true;
+        } else if (!moduleEnabled) {
+          input.checked = false;
+        }
+      });
+
     }
 
     function syncPermissionInputsForRole(scope, role) {
@@ -921,6 +1281,7 @@
         if (!input) return;
         input.checked = isAdmin ? true : input.checked;
         input.disabled = isAdmin;
+        syncModuleTabPermissionInputs(scope, key, { isAdmin });
       });
     }
 
@@ -939,6 +1300,7 @@
       if (!canAccessModule(state.activeTab)) {
         state.activeTab = fallbackTab;
       }
+      renderSectionNavigation(state.activeTab, getFirstAccessibleSubroute(state.activeTab, getDefaultSubroute(state.activeTab)));
     }
 
     function renderEnvironmentIndicator() {
@@ -1272,17 +1634,6 @@
       resolveAccountStatus,
       submitPurchasePayableButton,
     }));
-
-    function calculateSaleAddonsTotal(addons) {
-      return (Array.isArray(addons) ? addons : []).reduce((sum, addon) => sum + Number(addon.cantidad || 0) * Number(addon.precio || 0), 0);
-    }
-
-    function calculateSaleComponentsTotal(components, itemQuantity = 1) {
-      const quantity = Number(itemQuantity || 0);
-      return (Array.isArray(components) ? components : []).reduce((sum, component) => (
-        sum + Number(component.cantidad || 0) * Number(component.precio || 0) * quantity
-      ), 0);
-    }
 
     ({
       setSalePayableStatus,
@@ -1622,6 +1973,123 @@
       mobileNavBackdrop.addEventListener('click', closeMobileNav);
     }
 
+    function setUserMenuOpen(isOpen) {
+      if (!userMenu || !userMenuToggle || !userMenuPanel) {
+        return;
+      }
+      userMenu.classList.toggle('is-open', Boolean(isOpen));
+      userMenuPanel.classList.toggle('field-hidden', !isOpen);
+      userMenuToggle.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    }
+
+    if (userMenuToggle) {
+      userMenuToggle.addEventListener('click', event => {
+        event.stopPropagation();
+        setUserMenuOpen(!userMenu?.classList.contains('is-open'));
+      });
+    }
+
+    document.addEventListener('click', event => {
+      if (!userMenu?.contains(event.target)) {
+        setUserMenuOpen(false);
+      }
+    });
+
+    document.addEventListener('keydown', event => {
+      if (event.key === 'Escape') {
+        setUserMenuOpen(false);
+        closeSecurityUserModal();
+      }
+    });
+
+    function setSecurityModalOpen(isOpen) {
+      if (!securityUserModal) {
+        return;
+      }
+      securityUserModal.classList.toggle('field-hidden', !isOpen);
+      securityUserModal.setAttribute('aria-hidden', isOpen ? 'false' : 'true');
+    }
+
+    function resetSecurityUserForm() {
+      editingSecurityUserId = null;
+      securityUserForm?.reset();
+      if (securityUserUsernameInput) {
+        securityUserUsernameInput.disabled = false;
+      }
+      if (securityUserPasswordInput) {
+        securityUserPasswordInput.required = true;
+        securityUserPasswordInput.placeholder = 'Minimo 6 caracteres';
+      }
+      if (securityUserRoleInput) {
+        securityUserRoleInput.value = 'user';
+      }
+      if (securityUserActiveInput) {
+        securityUserActiveInput.value = 'true';
+      }
+      securityUserActiveField?.classList.add('field-hidden');
+      if (securityUserModalTitle) {
+        securityUserModalTitle.textContent = 'Crear usuario';
+      }
+      if (securityUserSubmitButton) {
+        securityUserSubmitButton.textContent = 'Crear usuario';
+      }
+      renderSecurityCreatePermissions();
+    }
+
+    function openSecurityUserModal(user = null) {
+      if (!securityUserForm) {
+        return;
+      }
+      resetSecurityUserForm();
+      if (user) {
+        editingSecurityUserId = String(user.id);
+        if (securityUserNameInput) securityUserNameInput.value = user.nombre || '';
+        if (securityUserUsernameInput) {
+          securityUserUsernameInput.value = user.username || '';
+          securityUserUsernameInput.disabled = true;
+        }
+        if (securityUserPasswordInput) {
+          securityUserPasswordInput.value = '';
+          securityUserPasswordInput.required = false;
+          securityUserPasswordInput.placeholder = 'Dejar vacio para mantener';
+        }
+        if (securityUserRoleInput) securityUserRoleInput.value = user.role || 'user';
+        if (securityUserActiveInput) securityUserActiveInput.value = user.active === false ? 'false' : 'true';
+        securityUserActiveField?.classList.remove('field-hidden');
+        if (securityCreatePermissions) {
+          securityCreatePermissions.innerHTML = buildPermissionCheckboxMarkup(
+            'security-edit',
+            normalizeModulePermissions(user.permissions, user.role),
+            normalizeTabPermissions(user.tabPermissions, user.role, user.permissions)
+          );
+          syncPermissionInputsForRole(securityCreatePermissions, securityUserRoleInput?.value || 'user');
+        }
+        if (securityUserModalTitle) securityUserModalTitle.textContent = 'Editar usuario';
+        if (securityUserSubmitButton) securityUserSubmitButton.textContent = 'Guardar cambios';
+      }
+      if (securityUserStatus) {
+        securityUserStatus.textContent = user
+          ? 'Ajusta el acceso de este usuario.'
+          : 'Crea usuarios y define que modulos estaran visibles para cada uno.';
+      }
+      setSecurityModalOpen(true);
+      securityUserNameInput?.focus();
+    }
+
+    function closeSecurityUserModal() {
+      setSecurityModalOpen(false);
+      resetSecurityUserForm();
+    }
+
+    openSecurityUserModalButton?.addEventListener('click', () => openSecurityUserModal());
+    closeSecurityUserModalButton?.addEventListener('click', closeSecurityUserModal);
+    cancelSecurityUserEditButton?.addEventListener('click', closeSecurityUserModal);
+    securityUserModal?.addEventListener('click', event => {
+      if (event.target === securityUserModal) {
+        closeSecurityUserModal();
+      }
+    });
+
     if (mobileNavMediaQuery.addEventListener) {
       mobileNavMediaQuery.addEventListener('change', event => {
         if (!event.matches) {
@@ -1728,6 +2196,21 @@
       });
     }
 
+    if (securityCreatePermissions) {
+      securityCreatePermissions.addEventListener('change', event => {
+        const target = event.target;
+        if (!(target instanceof HTMLInputElement)) {
+          return;
+        }
+        const moduleKey = target.dataset.permissionKey;
+        if (moduleKey) {
+          syncModuleTabPermissionInputs(securityCreatePermissions, moduleKey, {
+            isAdmin: String(securityUserRoleInput?.value || 'user') === 'admin'
+          });
+        }
+      });
+    }
+
     if (securityUserForm) {
       securityUserForm.addEventListener('submit', async event => {
         event.preventDefault();
@@ -1735,33 +2218,50 @@
           return;
         }
         try {
-          securityUserStatus.textContent = 'Creando usuario...';
+          const isEditingSecurityUser = Boolean(editingSecurityUserId);
+          securityUserStatus.textContent = isEditingSecurityUser ? 'Guardando cambios del usuario...' : 'Creando usuario...';
           const role = securityUserRoleInput.value;
-          const response = await fetch(buildApiUrl('/auth/users'), {
-            method: 'POST',
+          const permissions = role === 'admin'
+            ? buildDefaultModulePermissions('admin')
+            : collectPermissionValues(securityCreatePermissions, role);
+          const payload = {
+            nombre: securityUserNameInput.value.trim(),
+            role,
+            permissions,
+            tabPermissions: role === 'admin'
+              ? buildDefaultTabPermissions('admin', permissions)
+              : collectTabPermissionValues(securityCreatePermissions, role, permissions)
+          };
+          if (isEditingSecurityUser) {
+            payload.active = (securityUserActiveInput?.value || 'true') === 'true';
+            payload.password = securityUserPasswordInput.value || '';
+          } else {
+            payload.username = securityUserUsernameInput.value.trim();
+            payload.password = securityUserPasswordInput.value;
+          }
+          const response = await fetch(buildApiUrl(isEditingSecurityUser ? `/auth/users/${encodeURIComponent(editingSecurityUserId)}` : '/auth/users'), {
+            method: isEditingSecurityUser ? 'PATCH' : 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              nombre: securityUserNameInput.value.trim(),
-              username: securityUserUsernameInput.value.trim(),
-              password: securityUserPasswordInput.value,
-              role,
-              permissions: role === 'admin' ? buildDefaultModulePermissions('admin') : collectPermissionValues(securityCreatePermissions)
-            })
+            body: JSON.stringify(payload)
           });
           const result = await response.json();
           if (!response.ok) {
-            throw new Error(result.error || 'No se pudo crear el usuario.');
+            throw new Error(result.error || (isEditingSecurityUser ? 'No se pudo actualizar el usuario.' : 'No se pudo crear el usuario.'));
           }
-          securityUserForm.reset();
-          if (securityUserRoleInput) {
-            securityUserRoleInput.value = 'user';
-          }
-          renderSecurityCreatePermissions();
-          securityUserStatus.textContent = `Usuario ${result.user?.username || ''} creado correctamente.`.trim();
+          securityUserStatus.textContent = isEditingSecurityUser
+            ? 'Usuario actualizado correctamente.'
+            : `Usuario ${result.user?.username || ''} creado correctamente.`.trim();
           await fetchAdminUsers();
+          if (isEditingSecurityUser && String(state.auth.user?.id || '') === String(editingSecurityUserId) && result.user) {
+            persistAuthUser(result.user);
+            renderSessionSummary();
+            applyModulePermissions();
+            setActiveTab(getFirstAccessibleModule(state.activeTab));
+          }
+          closeSecurityUserModal();
           showSuccess(securityUserStatus.textContent);
         } catch (error) {
-          securityUserStatus.textContent = error.message || 'No se pudo crear el usuario.';
+          securityUserStatus.textContent = error.message || 'No se pudo guardar el usuario.';
           showError(securityUserStatus.textContent);
         } finally {
           setLoadingState(securityUserForm, false);
@@ -1783,7 +2283,7 @@
 
     if (securityUsersList) {
       securityUsersList.addEventListener('click', async event => {
-        const button = event.target instanceof HTMLElement ? event.target.closest('[data-action="save-user"]') : null;
+        const button = event.target instanceof HTMLElement ? event.target.closest('[data-action]') : null;
         if (!button) {
           return;
         }
@@ -1792,13 +2292,29 @@
         if (!userId || !card) {
           return;
         }
+        if (button.dataset.action === 'edit-user') {
+          const user = state.auth.users.find(item => String(item.id) === String(userId));
+          if (user) {
+            openSecurityUserModal(user);
+          }
+          return;
+        }
+        if (button.dataset.action !== 'save-user') {
+          return;
+        }
         const role = card.querySelector('[data-user-field="role"]')?.value || 'user';
+        const permissions = role === 'admin'
+          ? buildDefaultModulePermissions('admin')
+          : collectPermissionValues(card.querySelector('[data-user-permissions]'), role);
         const payload = {
           nombre: card.querySelector('[data-user-field="nombre"]')?.value?.trim() || '',
           role,
           active: (card.querySelector('[data-user-field="active"]')?.value || 'true') === 'true',
           password: card.querySelector('[data-user-field="password"]')?.value || '',
-          permissions: role === 'admin' ? buildDefaultModulePermissions('admin') : collectPermissionValues(card.querySelector('[data-user-permissions]'))
+          permissions,
+          tabPermissions: role === 'admin'
+            ? buildDefaultTabPermissions('admin', permissions)
+            : collectTabPermissionValues(card.querySelector('[data-user-permissions]'), role, permissions)
         };
 
         try {
@@ -2185,7 +2701,13 @@
       return String(record?.status || '').trim().toLowerCase() === 'anulada';
     }
 
-    function getInitialLinkedMovementStock({ rawMaterialId, linkField, linkedId, linkedCount }) {
+    function unassignedToSingleTarget(row, rawMaterialId) {
+      if (row.flavorId || row.toppingId || row.sauceId) return false;
+      return [...state.sabores, ...state.toppings, ...state.sauces]
+        .filter(option => String(option.materiaPrimaId) === String(rawMaterialId)).length === 1;
+    }
+
+    function getInitialLinkedMovementStock({ rawMaterialId, linkField, linkedId }) {
       return state.inventoryMovements.reduce((total, movement) => {
         if (String(movement.tipo || '').trim().toLowerCase() !== 'inventario-inicial') {
           return total;
@@ -2194,18 +2716,12 @@
           return total;
         }
         const matchesLinkedTarget = String(movement[linkField] || '') === String(linkedId);
-        const isSingleLinkedTarget = !movement[linkField] && linkedCount === 1;
+        const isSingleLinkedTarget = unassignedToSingleTarget(movement, rawMaterialId);
         if (!matchesLinkedTarget && !isSingleLinkedTarget) {
           return total;
         }
         return total + Number(movement.cantidad || 0);
       }, 0);
-    }
-
-    function getToppingRawMaterial(toppingId) {
-      const topping = getToppingById(toppingId);
-      if (!topping) return null;
-      return state.productos.find(producto => String(producto.id) === String(topping.materiaPrimaId)) || null;
     }
 
     function getFlavorPurchasedStock(flavorId) {
@@ -2219,7 +2735,6 @@
         return 0;
       }
 
-      const linkedFlavors = getFlavorsByRawMaterialId(flavor.materiaPrimaId);
       const purchasedStock = state.purchases.filter(compra => !isCancelledRecord(compra)).reduce((total, compra) => {
         const items = Array.isArray(compra.items) ? compra.items : [];
         return total + items.reduce((sum, item) => {
@@ -2228,7 +2743,7 @@
           }
 
           const matchesFlavor = String(item.flavorId || '') === normalizedFlavorId;
-          const isSingleFlavorRawMaterial = !item.flavorId && linkedFlavors.length === 1;
+          const isSingleFlavorRawMaterial = unassignedToSingleTarget(item, flavor.materiaPrimaId);
           if (!matchesFlavor && !isSingleFlavorRawMaterial) {
             return sum;
           }
@@ -2245,43 +2760,48 @@
       return purchasedStock + getInitialLinkedMovementStock({
         rawMaterialId: flavor.materiaPrimaId,
         linkField: 'flavorId',
-        linkedId: normalizedFlavorId,
-        linkedCount: linkedFlavors.length
+        linkedId: normalizedFlavorId
       });
     }
 
-    function getFlavorConsumedStock(flavorId) {
-      const normalizedFlavorId = String(flavorId || '').trim();
-      if (!normalizedFlavorId) {
-        return 0;
+    // Stored ingredients, extras and scoops are line totals. Only components may be per unit.
+    function getLinkedSaleConsumption(field, id, source, addonCategory) {
+      if (!id) return 0;
+      let consumed = 0;
+      const list = value => Array.isArray(value) ? value : [];
+      const matches = entry => {
+        const linked = entry[field] || (entry.sourceCategory === source && entry.sourceId)
+          || (addonCategory && entry.addonCategory === addonCategory && entry.id);
+        return Boolean(linked) && String(linked) === String(id);
+      };
+      for (const sale of state.sales) {
+        if (isCancelledRecord(sale)) continue;
+        for (const item of list(sale.items)) {
+          if (field === 'flavorId') {
+            for (const flavor of list(item.sabores)) {
+              if (String(flavor.id) === String(id)) consumed += Number(flavor.porciones || 0);
+            }
+          }
+          for (const entry of [...list(item.ingredientes), ...list(item.adicionales)]) {
+            if (matches(entry)) consumed += Number(entry.cantidad || 0);
+          }
+          for (const component of list(item.componentes)) {
+            if (matches(component)) {
+              consumed += Number(component.cantidadTotal ?? (component.cantidad || 0) * (item.cantidad ?? 1));
+            }
+          }
+        }
       }
+      return consumed;
+    }
 
-      return state.sales.filter(venta => !isCancelledRecord(venta)).reduce((total, venta) => {
-        const items = Array.isArray(venta.items) ? venta.items : [];
-        return total + items.reduce((sum, item) => {
-          const flavors = Array.isArray(item.sabores) ? item.sabores : [];
-          const components = Array.isArray(item.componentes) ? item.componentes : [];
-          const ingredients = Array.isArray(item.ingredientes) ? item.ingredientes : [];
-          const flavorConsumption = flavors.reduce((flavorSum, flavor) => {
-            return String(flavor.id || '') === normalizedFlavorId
-              ? flavorSum + Number(flavor.porciones || 0)
-              : flavorSum;
-          }, 0);
-          const ingredientConsumption = ingredients.reduce((ingredientSum, ingredient) => {
-            return String(ingredient.flavorId || '') === normalizedFlavorId
-              ? ingredientSum + Number(ingredient.cantidad || 0)
-              : ingredientSum;
-          }, 0);
-          return sum + flavorConsumption + ingredientConsumption + components.reduce((componentSum, component) => {
-            return String(component.sourceCategory || '') === 'sabor' && String(component.sourceId || '') === normalizedFlavorId
-              ? componentSum + Number(component.cantidadTotal || component.cantidad || 0)
-              : componentSum;
-          }, 0);
-        }, 0);
-      }, 0);
+    function getFlavorConsumedStock(flavorId) {
+      return getLinkedSaleConsumption('flavorId', flavorId, 'sabor', null);
     }
 
     function getFlavorAvailableStock(flavorId) {
+      const option = state.salesCatalog?.sabores?.find(item => String(item.id) === String(flavorId));
+      if (option) return option.availableStock;
       return Math.max(getFlavorPurchasedStock(flavorId) - getFlavorConsumedStock(flavorId), 0);
     }
 
@@ -2300,7 +2820,6 @@
         return 0;
       }
 
-      const linkedToppings = getToppingsByRawMaterialId(topping.materiaPrimaId);
       const purchasedStock = state.purchases.filter(compra => !isCancelledRecord(compra)).reduce((total, compra) => {
         const items = Array.isArray(compra.items) ? compra.items : [];
         return total + items.reduce((sum, item) => {
@@ -2309,7 +2828,7 @@
           }
 
           const matchesTopping = String(item.toppingId || '') === normalizedToppingId;
-          const isSingleToppingRawMaterial = !item.toppingId && linkedToppings.length === 1;
+          const isSingleToppingRawMaterial = unassignedToSingleTarget(item, topping.materiaPrimaId);
           if (!matchesTopping && !isSingleToppingRawMaterial) {
             return sum;
           }
@@ -2326,43 +2845,17 @@
       return purchasedStock + getInitialLinkedMovementStock({
         rawMaterialId: topping.materiaPrimaId,
         linkField: 'toppingId',
-        linkedId: normalizedToppingId,
-        linkedCount: linkedToppings.length
+        linkedId: normalizedToppingId
       });
     }
 
     function getToppingConsumedStock(toppingId) {
-      const normalizedToppingId = String(toppingId || '').trim();
-      if (!normalizedToppingId) {
-        return 0;
-      }
-
-      return state.sales.filter(venta => !isCancelledRecord(venta)).reduce((total, venta) => {
-        const items = Array.isArray(venta.items) ? venta.items : [];
-        return total + items.reduce((sum, item) => {
-          const addons = Array.isArray(item.adicionales) ? item.adicionales : [];
-          const components = Array.isArray(item.componentes) ? item.componentes : [];
-          const ingredients = Array.isArray(item.ingredientes) ? item.ingredientes : [];
-          const addonConsumption = addons.reduce((addonSum, addon) => {
-            return String(addon.id || '') === normalizedToppingId
-              ? addonSum + Number(addon.cantidad || 0)
-              : addonSum;
-          }, 0);
-          const ingredientConsumption = ingredients.reduce((ingredientSum, ingredient) => {
-            return String(ingredient.toppingId || '') === normalizedToppingId
-              ? ingredientSum + Number(ingredient.cantidad || 0)
-              : ingredientSum;
-          }, 0);
-          return sum + addonConsumption + ingredientConsumption + components.reduce((componentSum, component) => {
-            return String(component.sourceCategory || '') === 'topping' && String(component.sourceId || '') === normalizedToppingId
-              ? componentSum + Number(component.cantidadTotal || component.cantidad || 0)
-              : componentSum;
-          }, 0);
-        }, 0);
-      }, 0);
+      return getLinkedSaleConsumption('toppingId', toppingId, 'topping', 'topping');
     }
 
     function getToppingAvailableStock(toppingId) {
+      const option = state.salesCatalog?.toppings?.find(item => String(item.id) === String(toppingId));
+      if (option) return option.availableStock;
       return Math.max(getToppingPurchasedStock(toppingId) - getToppingConsumedStock(toppingId), 0);
     }
 
@@ -2381,7 +2874,6 @@
         return 0;
       }
 
-      const linkedSauces = getSaucesByRawMaterialId(sauce.materiaPrimaId);
       const purchasedStock = state.purchases.filter(compra => !isCancelledRecord(compra)).reduce((total, compra) => {
         const items = Array.isArray(compra.items) ? compra.items : [];
         return total + items.reduce((sum, item) => {
@@ -2390,7 +2882,7 @@
           }
 
           const matchesSauce = String(item.sauceId || '') === normalizedSauceId;
-          const isSingleSauceRawMaterial = !item.sauceId && linkedSauces.length === 1;
+          const isSingleSauceRawMaterial = unassignedToSingleTarget(item, sauce.materiaPrimaId);
           if (!matchesSauce && !isSingleSauceRawMaterial) {
             return sum;
           }
@@ -2407,43 +2899,17 @@
       return purchasedStock + getInitialLinkedMovementStock({
         rawMaterialId: sauce.materiaPrimaId,
         linkField: 'sauceId',
-        linkedId: normalizedSauceId,
-        linkedCount: linkedSauces.length
+        linkedId: normalizedSauceId
       });
     }
 
     function getSauceConsumedStock(sauceId) {
-      const normalizedSauceId = String(sauceId || '').trim();
-      if (!normalizedSauceId) {
-        return 0;
-      }
-
-      return state.sales.filter(venta => !isCancelledRecord(venta)).reduce((total, venta) => {
-        const items = Array.isArray(venta.items) ? venta.items : [];
-        return total + items.reduce((sum, item) => {
-          const addons = Array.isArray(item.adicionales) ? item.adicionales : [];
-          const components = Array.isArray(item.componentes) ? item.componentes : [];
-          const ingredients = Array.isArray(item.ingredientes) ? item.ingredientes : [];
-          const addonConsumption = addons.reduce((addonSum, addon) => {
-            return String(addon.id || '') === normalizedSauceId
-              ? addonSum + Number(addon.cantidad || 0)
-              : addonSum;
-          }, 0);
-          const ingredientConsumption = ingredients.reduce((ingredientSum, ingredient) => {
-            return String(ingredient.sauceId || '') === normalizedSauceId
-              ? ingredientSum + Number(ingredient.cantidad || 0)
-              : ingredientSum;
-          }, 0);
-          return sum + addonConsumption + ingredientConsumption + components.reduce((componentSum, component) => {
-            return String(component.sourceCategory || '') === 'salsa' && String(component.sourceId || '') === normalizedSauceId
-              ? componentSum + Number(component.cantidadTotal || component.cantidad || 0)
-              : componentSum;
-          }, 0);
-        }, 0);
-      }, 0);
+      return getLinkedSaleConsumption('sauceId', sauceId, 'salsa', 'sauce');
     }
 
     function getSauceAvailableStock(sauceId) {
+      const option = state.salesCatalog?.sauces?.find(item => String(item.id) === String(sauceId));
+      if (option) return option.availableStock;
       return Math.max(getSaucePurchasedStock(sauceId) - getSauceConsumedStock(sauceId), 0);
     }
 
@@ -2605,514 +3071,12 @@
     // Legacy DOM-heavy sales-composer helpers kept temporarily while the remaining
     // sale editor internals are migrated out of main.js. New interactive bindings
     // and external entry points now live in sales-composer.js.
-    function getSaleLineSelectedFlavors(row) {
-      const selectedMap = new Map();
-
-      row.querySelectorAll('.sale-flavor-row').forEach(flavorRow => {
-        const select = flavorRow.querySelector('.sale-flavor-select');
-        const amountInput = flavorRow.querySelector('.sale-flavor-amount');
-        const flavorId = String(select?.value || '');
-        const flavorName = select?.selectedOptions?.[0]?.dataset.name || '';
-        const porciones = Number(amountInput?.value);
-
-        if (!flavorId || !Number.isInteger(porciones) || porciones <= 0) {
-          return;
-        }
-
-        const existing = selectedMap.get(flavorId) || { id: flavorId, nombre: flavorName, porciones: 0 };
-        existing.porciones += porciones;
-        selectedMap.set(flavorId, existing);
-      });
-
-      return Array.from(selectedMap.values());
-    }
-
     function formatSaleAddonTypeLabel(type, addon = null) {
       if (type === 'topping-incluido') return 'Topping incluido';
       if (type === 'extra' && String(addon?.addonCategory || '').toLowerCase() === 'sauce') return 'Salsa/aderezo';
       if (type === 'extra' && String(addon?.addonCategory || '').toLowerCase() === 'topping') return 'Topping extra';
       if (type === 'extra') return 'Extra';
       return 'Adicional';
-    }
-
-    function parseSaleAddonRow(addonRow) {
-      const type = String(addonRow.querySelector('.sale-addon-type')?.value || 'extra').trim().toLowerCase();
-      const toppingSelect = addonRow.querySelector('.sale-addon-topping');
-      const sauceSelect = addonRow.querySelector('.sale-addon-sauce');
-      const freeTextInput = addonRow.querySelector('.sale-addon-name');
-      const toppingId = String(toppingSelect?.value || '');
-      const sauceId = String(sauceSelect?.value || '');
-      const explicitTopping = getToppingById(toppingId);
-      const explicitSauce = getSauceById(sauceId);
-      const catalogItem = type === 'extra' ? findSaleExtraCatalogItem(freeTextInput?.value) : null;
-      const catalogTopping = catalogItem?.kind === 'topping' ? getToppingById(catalogItem.id) : null;
-      const catalogSauce = catalogItem?.kind === 'sauce' ? getSauceById(catalogItem.id) : null;
-      const matchedTopping = explicitTopping || catalogTopping || (type === 'extra' ? getToppingByName(freeTextInput?.value) : null);
-      const matchedSauce = explicitSauce || (!matchedTopping ? (catalogSauce || (type === 'extra' ? getSauceByName(freeTextInput?.value) : null)) : null);
-      const matchedAddon = matchedTopping || matchedSauce;
-      const name = type === 'topping-incluido'
-        ? String(matchedTopping?.nombre || '').trim()
-        : type === 'sauce'
-          ? String(matchedSauce?.nombre || '').trim()
-        : String(freeTextInput?.value || '').trim();
-      const quantityRaw = String(addonRow.querySelector('.sale-addon-quantity')?.value || '').trim();
-      const priceRaw = String(addonRow.querySelector('.sale-addon-price')?.value || '').trim().replace(',', '.');
-      const quantity = Number(quantityRaw);
-      const isIncludedTopping = type === 'topping-incluido';
-      const price = isIncludedTopping ? 0 : (priceRaw === '' ? 0 : Number(priceRaw));
-      const isEmpty = !name && !toppingId && !quantityRaw && !priceRaw;
-      const normalizedType = type === 'topping-incluido' ? 'topping-incluido' : 'extra';
-
-      if (isEmpty) {
-        return { isEmpty: true, isValid: true, addon: null };
-      }
-
-      const isValid = Boolean(name) && Number.isInteger(quantity) && quantity > 0 && !Number.isNaN(price) && price >= 0;
-      const hasActiveControlForMatchedAddon = matchedTopping
-        ? Boolean(getActiveToppingControlForToppingId(matchedTopping.id))
-        : matchedSauce
-          ? Boolean(getActiveSauceControlForSauceId(matchedSauce.id))
-          : true;
-      const hasStockForMatchedAddon = matchedTopping
-        ? getToppingAvailableStock(matchedTopping.id) >= quantity
-        : matchedSauce
-          ? getSauceAvailableStock(matchedSauce.id) >= quantity
-          : true;
-      const isAddonValid = isValid && hasStockForMatchedAddon;
-      return {
-        isEmpty: false,
-        isValid: isAddonValid && hasActiveControlForMatchedAddon,
-        addon: isAddonValid && hasActiveControlForMatchedAddon
-          ? {
-              id: matchedAddon ? matchedAddon.id : null,
-              tipo: normalizedType,
-              nombre: name,
-              cantidad: quantity,
-              precio: price,
-              addonCategory: matchedTopping ? 'topping' : matchedSauce ? 'sauce' : null,
-              materiaPrimaId: matchedAddon ? matchedAddon.materiaPrimaId : null,
-              materiaPrimaNombre: matchedAddon ? matchedAddon.materiaPrimaNombre : null,
-              catalogLabel: catalogItem ? catalogItem.label : null
-            }
-          : null
-      };
-    }
-
-    function createSaleLineId() {
-      saleLineSequence += 1;
-      return `sale-line-${saleLineSequence}`;
-    }
-
-    function isSaleExtraLineRow(row) {
-      return Boolean(row?.classList?.contains('sale-extra-line-row'));
-    }
-
-    function isSaleProductLineRow(row) {
-      return Boolean(row?.classList?.contains('sale-line-row')) && !isSaleExtraLineRow(row);
-    }
-
-    function parseSaleExtraLine(row) {
-      const nameInput = row.querySelector('.sale-extra-source');
-      const quantityInput = row.querySelector('.sale-quantity');
-      const priceInput = row.querySelector('.sale-price');
-      const name = String(nameInput?.value || '').trim();
-      const quantityRaw = String(quantityInput?.value || '').trim();
-      const priceRaw = String(priceInput?.value || '').trim().replace(',', '.');
-      const quantity = Number(quantityRaw);
-      const price = priceRaw === '' ? 0 : Number(priceRaw);
-      const isEmpty = !name && !quantityRaw && !priceRaw;
-
-      if (isEmpty) {
-        return { isEmpty: true, isValid: true, addon: null };
-      }
-
-      const isValid = Boolean(name) && Number.isInteger(quantity) && quantity > 0 && !Number.isNaN(price) && price >= 0;
-      const matchedTopping = getToppingByName(name);
-      const matchedSauce = !matchedTopping ? getSauceByName(name) : null;
-      const matchedAddon = matchedTopping || matchedSauce;
-      const hasActiveControlForMatchedAddon = matchedTopping
-        ? Boolean(getActiveToppingControlForToppingId(matchedTopping.id))
-        : matchedSauce
-          ? Boolean(getActiveSauceControlForSauceId(matchedSauce.id))
-          : true;
-      const hasStockForMatchedAddon = matchedTopping
-        ? getToppingAvailableStock(matchedTopping.id) >= quantity
-        : matchedSauce
-          ? getSauceAvailableStock(matchedSauce.id) >= quantity
-          : true;
-      const isAddonValid = isValid && hasStockForMatchedAddon;
-      return {
-        isEmpty: false,
-        isValid: isAddonValid && hasActiveControlForMatchedAddon,
-        addon: isAddonValid && hasActiveControlForMatchedAddon
-          ? {
-              id: matchedAddon ? matchedAddon.id : null,
-              tipo: 'extra',
-              nombre: name,
-              cantidad: quantity,
-              precio: price,
-              addonCategory: matchedTopping ? 'topping' : matchedSauce ? 'sauce' : null,
-              materiaPrimaId: matchedAddon ? matchedAddon.materiaPrimaId : null,
-              materiaPrimaNombre: matchedAddon ? matchedAddon.materiaPrimaNombre : null
-            }
-          : null
-      };
-    }
-
-    function getLinkedSaleExtraRows(parentRow) {
-      const parentLineId = String(parentRow?.dataset?.lineId || '');
-      if (!parentLineId) return [];
-      return Array.from(saleLines.querySelectorAll('.sale-extra-line-row')).filter(row => String(row.dataset.parentLineId || '') === parentLineId);
-    }
-
-    function getSaleProductRowForExtraTarget(row) {
-      if (!row) return null;
-      if (isSaleProductLineRow(row)) {
-        return row;
-      }
-      const parentLineId = String(row.dataset.parentLineId || '');
-      return parentLineId ? saleLines.querySelector(`.sale-line-row[data-line-id="${parentLineId}"]`) : null;
-    }
-
-    function setActiveSaleRow(row) {
-      activeSaleRow = row || null;
-      saleLines.querySelectorAll('.sale-line-row').forEach(entry => entry.classList.toggle('is-selected', entry === activeSaleRow));
-    }
-
-    function syncSaleCustomizationWindowState() {
-      const hasOpenEditor = Array.from(saleLines.querySelectorAll('.sale-line-row'))
-        .some(entry => entry.dataset.flavorEditorOpen === 'true' && !entry.querySelector('.sale-flavor-field')?.classList.contains('field-hidden'));
-      document.body.classList.toggle('sale-customization-open', hasOpenEditor);
-    }
-
-    function closeAllSaleCustomizationEditors(exceptRow = null) {
-      saleLines.querySelectorAll('.sale-line-row').forEach(entry => {
-        if (entry !== exceptRow && entry.dataset.flavorEditorOpen === 'true') {
-          entry.dataset.flavorEditorOpen = 'false';
-          updateSaleRowFlavorSection(entry);
-        }
-      });
-      syncSaleCustomizationWindowState();
-    }
-
-    function getTargetSaleRowForExtra() {
-      if (activeSaleRow && saleLines.contains(activeSaleRow)) {
-        return getSaleProductRowForExtraTarget(activeSaleRow);
-      }
-      return Array.from(saleLines.querySelectorAll('.sale-line-row')).find(row => isSaleProductLineRow(row) && row.classList.contains('is-editing'))
-        || Array.from(saleLines.querySelectorAll('.sale-line-row')).find(isSaleProductLineRow);
-    }
-
-    function getSaleLineAddonState(row) {
-      if (isSaleExtraLineRow(row)) {
-        const parsed = parseSaleExtraLine(row);
-        return {
-          addons: parsed.addon ? [parsed.addon] : [],
-          hasInvalid: !parsed.isEmpty && !parsed.isValid
-        };
-      }
-      const parsedRows = Array.from(row.querySelectorAll('.sale-addon-row')).map(parseSaleAddonRow);
-      return {
-        addons: parsedRows.filter(entry => entry.addon).map(entry => entry.addon),
-        hasInvalid: parsedRows.some(entry => !entry.isEmpty && !entry.isValid)
-      };
-    }
-
-    function getSaleLineAddons(row) {
-      return getSaleLineAddonState(row).addons;
-    }
-
-    function calculateSaleLineTotal(row) {
-      const quantity = Number(row.querySelector('.sale-quantity').value);
-      const price = Number(row.querySelector('.sale-price').value);
-      if (isSaleExtraLineRow(row)) {
-        return Number.isNaN(quantity) || Number.isNaN(price) ? 0 : quantity * price;
-      }
-      const addonsTotal = calculateSaleAddonsTotal(getSaleLineAddons(row));
-      const baseTotal = Number.isNaN(quantity) || Number.isNaN(price) ? 0 : quantity * price;
-      return baseTotal + addonsTotal;
-    }
-
-    function updateSaleRowTotal(row) {
-      const totalCell = row.querySelector('.purchase-line-total');
-      if (!totalCell) return;
-      totalCell.textContent = formatCurrency(calculateSaleLineTotal(row));
-    }
-
-    function getExpectedScoopsForLine(row) {
-      if (isSaleExtraLineRow(row)) {
-        return 0;
-      }
-      const select = row.querySelector('.sale-product-source');
-      const quantity = Number(row.querySelector('.sale-quantity').value);
-      const producto = findProductById(select.value);
-      if (!productUsesFlavors(producto)) {
-        return 0;
-      }
-      return Math.max(Number(producto.pelotasPorUnidad || 0) * (Number.isNaN(quantity) ? 0 : quantity), 0);
-    }
-
-    function getAvailableSaleFlavors(selectedFlavorId = '') {
-      return state.sabores.filter(sabor => getActiveBucketForFlavorId(sabor.id) || String(sabor.id) === String(selectedFlavorId));
-    }
-
-    function buildSaleFlavorSelectOptions(selectedFlavorId = '') {
-      const availableFlavors = getAvailableSaleFlavors(selectedFlavorId);
-      if (!availableFlavors.length) {
-        return '<option value="">No hay sabores con balde abierto</option>';
-      }
-
-      return `
-        <option value="">Seleccionar sabor</option>
-        ${availableFlavors.map(sabor => {
-          const activeBucket = getActiveBucketForFlavorId(sabor.id);
-          return `<option value="${escapeHtml(sabor.id)}" data-name="${escapeHtml(sabor.nombre)}" ${String(sabor.id) === String(selectedFlavorId) ? 'selected' : ''}>${escapeHtml(sabor.nombre)}${activeBucket ? ' · balde abierto' : ' · no disponible'}</option>`;
-        }).join('')}
-      `;
-    }
-
-    function buildSaleFlavorSummaryMarkup(row) {
-      if (isSaleExtraLineRow(row)) {
-        return '<span class="sale-flavor-summary-empty">Los extras se agregan ahora como líneas independientes en la hoja principal.</span>';
-      }
-      const selectedFlavors = getSaleLineSelectedFlavors(row);
-      const addons = getSaleLineAddons(row);
-      const chips = [
-        ...selectedFlavors.map(flavor => `
-        <span class="sale-flavor-chip">${escapeHtml(flavor.nombre)} <strong>${Number(flavor.porciones || 0)}</strong></span>
-      `),
-        ...addons.map(addon => `
-        <span class="sale-flavor-chip">${escapeHtml(formatSaleAddonTypeLabel(addon.tipo, addon))}: ${escapeHtml(addon.nombre)} <strong>x${Number(addon.cantidad || 0)}</strong>${Number(addon.precio || 0) > 0 ? ` · ${escapeHtml(formatCurrency(Number(addon.cantidad || 0) * Number(addon.precio || 0)))}` : ''}</span>
-      `)
-      ];
-
-      if (!chips.length) {
-        return '<span class="sale-flavor-summary-empty">Sin personalización todavía.</span>';
-      }
-
-      return chips.join('');
-    }
-
-    function syncSaleFlavorSummary(row) {
-      const flavorSummary = row.querySelector('.sale-flavor-summary');
-      const flavorToggleButton = row.querySelector('.toggle-sale-flavor-editor');
-      const producto = findProductById(row.querySelector('.sale-product-source')?.value);
-      const expectedScoops = getExpectedScoopsForLine(row);
-      const assignedScoops = getSaleLineSelectedFlavors(row).reduce((sum, flavor) => sum + Number(flavor.porciones || 0), 0);
-      const addonsTotal = calculateSaleAddonsTotal(getSaleLineAddons(row));
-
-      if (flavorSummary) {
-        flavorSummary.innerHTML = buildSaleFlavorSummaryMarkup(row);
-      }
-      if (flavorToggleButton) {
-        const isOpen = row.dataset.flavorEditorOpen === 'true';
-        const detail = productUsesFlavors(producto)
-          ? `${assignedScoops}/${expectedScoops} pelotas${addonsTotal ? ` y ${formatCurrency(addonsTotal)} en extras` : ''}`
-          : addonsTotal
-            ? formatCurrency(addonsTotal)
-            : 'sin cambios';
-        flavorToggleButton.textContent = isOpen ? '×' : '⚙';
-        flavorToggleButton.title = isOpen ? 'Cerrar personalización' : `Abrir personalización${detail ? `: ${detail}` : ''}`;
-        flavorToggleButton.setAttribute('aria-label', isOpen ? 'Cerrar personalización' : 'Abrir personalización');
-        flavorToggleButton.classList.toggle('is-active', isOpen);
-      }
-    }
-
-    function bindSaleFlavorRowEvents(row, flavorRow) {
-      const select = flavorRow.querySelector('.sale-flavor-select');
-      const amountInput = flavorRow.querySelector('.sale-flavor-amount');
-      const removeButton = flavorRow.querySelector('.remove-sale-flavor-row');
-
-      select.addEventListener('change', () => {
-        const selectedValue = select.value;
-        const selectedName = select.selectedOptions[0]?.dataset.name || '';
-        select.dataset.name = selectedName;
-        select.innerHTML = buildSaleFlavorSelectOptions(selectedValue);
-        select.value = selectedValue;
-        syncSaleFlavorSummary(row);
-        renderSaleInfo();
-      });
-
-      amountInput.addEventListener('input', () => {
-        syncSaleFlavorSummary(row);
-        renderSaleInfo();
-      });
-
-      removeButton.addEventListener('click', () => {
-        flavorRow.remove();
-        if (!row.querySelector('.sale-flavor-row') && row.classList.contains('is-editing')) {
-          addSaleFlavorRow(row);
-        }
-        syncSaleFlavorSummary(row);
-        renderSaleInfo();
-      });
-    }
-
-    function addSaleFlavorRow(row, selectedFlavorId = '', porciones = '') {
-      const rowsContainer = row.querySelector('.sale-flavor-rows');
-      const flavorRow = document.createElement('div');
-      flavorRow.className = 'sale-flavor-row';
-      flavorRow.innerHTML = `
-        <select class="sale-flavor-select" data-name="">
-          ${buildSaleFlavorSelectOptions(selectedFlavorId)}
-        </select>
-        <input type="number" class="sale-flavor-amount" min="0" step="1" placeholder="Porciones" value="${porciones}" />
-        <button type="button" class="secondary-btn remove-sale-flavor-row">Quitar</button>
-      `;
-
-      rowsContainer.appendChild(flavorRow);
-      const select = flavorRow.querySelector('.sale-flavor-select');
-      select.value = selectedFlavorId;
-      select.dataset.name = select.selectedOptions[0]?.dataset.name || '';
-      bindSaleFlavorRowEvents(row, flavorRow);
-      syncSaleFlavorSummary(row);
-    }
-
-    function bindSaleAddonRowEvents(row, addonRow) {
-      addonRow.querySelectorAll('input, select').forEach(input => {
-        input.addEventListener('input', () => {
-          if (input.classList.contains('sale-addon-name')) {
-            const catalogItem = findSaleExtraCatalogItem(input.value);
-            const priceInput = addonRow.querySelector('.sale-addon-price');
-            if (catalogItem && priceInput && !priceInput.value) {
-              priceInput.value = Number(catalogItem.price || 0) ? Number(catalogItem.price).toFixed(2) : '';
-            }
-          }
-          syncSaleFlavorSummary(row);
-          updateSaleRowTotal(row);
-          renderSaleInfo();
-        });
-        input.addEventListener('change', () => {
-          syncSaleFlavorSummary(row);
-          updateSaleRowTotal(row);
-          renderSaleInfo();
-        });
-      });
-
-      addonRow.querySelector('.remove-sale-addon-row').addEventListener('click', () => {
-        addonRow.remove();
-        syncSaleFlavorSummary(row);
-        updateSaleRowTotal(row);
-        renderSaleInfo();
-      });
-    }
-
-    function addSaleIncludedToppingRow(row, addon = {}) {
-      const rowsContainer = row.querySelector('.sale-topping-addon-rows');
-      const addonRow = document.createElement('div');
-      addonRow.className = 'sale-addon-row';
-      addonRow.innerHTML = `
-        <input type="hidden" class="sale-addon-type" value="topping-incluido" />
-        <select class="sale-addon-topping">
-          ${buildToppingOptions(addon.id || '')}
-        </select>
-        <input type="number" class="sale-addon-quantity" min="1" step="1" placeholder="Cant." value="${addon.cantidad !== undefined ? escapeHtml(addon.cantidad) : ''}" />
-        <input type="number" class="sale-addon-price field-hidden" min="0" step="0.01" placeholder="Incluido" value="0" />
-        <button type="button" class="secondary-btn remove-sale-addon-row">Quitar</button>
-      `;
-      rowsContainer.appendChild(addonRow);
-      bindSaleAddonRowEvents(row, addonRow);
-      syncSaleFlavorSummary(row);
-    }
-
-    function addSaleSauceAddonRow(row, addon = {}) {
-      const rowsContainer = row.querySelector('.sale-sauce-addon-rows');
-      const addonRow = document.createElement('div');
-      addonRow.className = 'sale-addon-row';
-      addonRow.innerHTML = `
-        <input type="hidden" class="sale-addon-type" value="sauce" />
-        <select class="sale-addon-sauce">
-          ${buildSauceOptions(addon.id || '')}
-        </select>
-        <input type="number" class="sale-addon-quantity" min="1" step="1" placeholder="Cant." value="${addon.cantidad !== undefined ? escapeHtml(addon.cantidad) : ''}" />
-        <input type="number" class="sale-addon-price" min="0" step="0.01" placeholder="Precio" value="${addon.precio !== undefined ? escapeHtml(addon.precio) : ''}" />
-        <button type="button" class="secondary-btn remove-sale-addon-row">Quitar</button>
-      `;
-      rowsContainer.appendChild(addonRow);
-      bindSaleAddonRowEvents(row, addonRow);
-      syncSaleFlavorSummary(row);
-    }
-
-    function updateSaleRowFlavorSection(row) {
-      const select = row.querySelector('.sale-product-source');
-      const flavorField = row.querySelector('.sale-flavor-field');
-      const flavorEditor = row.querySelector('.sale-flavor-editor');
-      const flavorToggleButton = row.querySelector('.toggle-sale-flavor-editor');
-      const flavorSection = row.querySelector('.sale-flavor-section');
-      const flavorRows = row.querySelector('.sale-flavor-rows');
-      const addFlavorButton = row.querySelector('.add-sale-flavor-row');
-      const addonContainers = Array.from(row.querySelectorAll('.sale-addon-rows'));
-      const addAddonButton = row.querySelector('.add-sale-addon-row');
-      const addSauceAddonButton = row.querySelector('.add-sale-sauce-addon-row');
-      const producto = findProductById(select.value);
-      const shouldShowCustomization = Boolean(producto) && (productUsesFlavors(producto) || productUsesRecipe(producto));
-      const shouldShowFlavors = shouldShowSaleFlavorSection(producto);
-
-      flavorField.classList.toggle('field-hidden', !shouldShowCustomization);
-      flavorToggleButton.classList.remove('field-hidden');
-      if (!shouldShowCustomization) {
-        row.dataset.flavorEditorOpen = 'false';
-        flavorRows.innerHTML = '';
-        addonContainers.forEach(container => {
-          container.innerHTML = '';
-        });
-        syncSaleFlavorSummary(row);
-        syncSaleCustomizationWindowState();
-        return;
-      }
-
-      flavorSection.classList.toggle('field-hidden', !shouldShowFlavors);
-      flavorSection.hidden = !shouldShowFlavors;
-      flavorSection.style.display = shouldShowFlavors ? '' : 'none';
-
-      if (!shouldShowFlavors) {
-        flavorRows.innerHTML = '';
-        row.dataset.flavorEditorOpen = row.classList.contains('is-editing') ? 'true' : 'false';
-      }
-
-      if (!row.dataset.flavorEditorOpen) {
-        row.dataset.flavorEditorOpen = 'false';
-      }
-
-      flavorToggleButton.disabled = false;
-
-      if (shouldShowFlavors && !flavorRows.querySelector('.sale-flavor-row') && row.classList.contains('is-editing')) {
-        addSaleFlavorRow(row);
-      }
-
-      flavorEditor.classList.toggle('field-hidden', row.dataset.flavorEditorOpen !== 'true');
-      addFlavorButton.disabled = !row.classList.contains('is-editing') || !shouldShowFlavors || !getAvailableSaleFlavors().length;
-      addAddonButton.disabled = !row.classList.contains('is-editing');
-      addSauceAddonButton.disabled = !row.classList.contains('is-editing');
-      flavorRows.querySelectorAll('.sale-flavor-row').forEach(flavorRow => {
-        flavorRow.querySelector('.sale-flavor-select').disabled = !row.classList.contains('is-editing');
-        flavorRow.querySelector('.sale-flavor-amount').disabled = !row.classList.contains('is-editing');
-        flavorRow.querySelector('.remove-sale-flavor-row').disabled = !row.classList.contains('is-editing');
-      });
-      addonContainers.forEach(container => container.querySelectorAll('.sale-addon-row').forEach(addonRow => {
-        const toppingSelect = addonRow.querySelector('.sale-addon-topping');
-        const sauceSelect = addonRow.querySelector('.sale-addon-sauce');
-        if (toppingSelect) {
-          const currentValue = toppingSelect.value;
-          toppingSelect.innerHTML = buildToppingOptions(currentValue);
-          toppingSelect.value = currentValue;
-        }
-        if (sauceSelect) {
-          const currentValue = sauceSelect.value;
-          sauceSelect.innerHTML = buildSauceOptions(currentValue);
-          sauceSelect.value = currentValue;
-        }
-        addonRow.querySelectorAll('input, select, button').forEach(control => {
-          control.disabled = !row.classList.contains('is-editing');
-        });
-      }));
-
-      if (!shouldShowFlavors) {
-        flavorRows.querySelectorAll('.sale-flavor-row').forEach(flavorRow => flavorRow.remove());
-      }
-
-      syncSaleFlavorSummary(row);
-      syncSaleCustomizationWindowState();
     }
 
     function calculateFlavorUsageCount(flavorId) {
@@ -3225,7 +3189,7 @@
           <span class="ingredient-unit"></span>
         </div>
         <div class="field">
-          <button type="button" class="secondary-btn remove-ingredient">Eliminar</button>
+          <button type="button" class="secondary-btn action-icon-btn remove-ingredient" title="Eliminar ingrediente" aria-label="Eliminar ingrediente"><span class="action-glyph action-glyph-delete" aria-hidden="true"></span></button>
         </div>
       `;
       const select = row.querySelector('.ingredient-source');
@@ -3264,7 +3228,9 @@
       row.querySelector('.purchase-quantity').disabled = !isEditing;
       row.querySelector('.purchase-price').disabled = !isEditing;
       const toggleButton = row.querySelector('.toggle-purchase-line');
-      toggleButton.textContent = isEditing ? '✓' : '✎';
+      toggleButton.innerHTML = isEditing
+        ? '<span class="action-glyph action-glyph-save" aria-hidden="true"></span>'
+        : '<span class="action-glyph action-glyph-edit" aria-hidden="true"></span>';
       toggleButton.title = isEditing ? 'Guardar fila' : 'Editar fila';
       toggleButton.setAttribute('aria-label', isEditing ? 'Guardar fila' : 'Editar fila');
       syncSearchablePickerTrigger(row.querySelector('.purchase-product-source'));
@@ -3360,8 +3326,8 @@
         </div>
         <div class="field">
           <div class="purchase-row-actions">
-            <button type="button" class="secondary-btn action-icon-btn toggle-purchase-line" title="Guardar fila" aria-label="Guardar fila">✓</button>
-            <button type="button" class="delete-product action-icon-btn remove-purchase-line" title="Eliminar fila" aria-label="Eliminar fila">🗑</button>
+            <button type="button" class="secondary-btn action-icon-btn toggle-purchase-line" title="Guardar fila" aria-label="Guardar fila"><span class="action-glyph action-glyph-save" aria-hidden="true"></span></button>
+            <button type="button" class="delete-product action-icon-btn remove-purchase-line" title="Eliminar fila" aria-label="Eliminar fila"><span class="action-glyph action-glyph-delete" aria-hidden="true"></span></button>
           </div>
         </div>
       `;
@@ -3391,7 +3357,7 @@
         if (isEditing) {
           const parsedRow = parsePurchaseRow(row);
           const product = findProductById(parsedRow.id);
-          if (!parsedRow.id || parsedRow.cantidad <= 0 || Number.isNaN(parsedRow.costo)) {
+          if (!parsedRow.id || !validInvoiceAmounts(row, 'purchase')) {
             purchaseStatus.className = 'status error';
             purchaseStatus.textContent = 'Completa producto, cantidad y precio antes de guardar la fila.';
             return;
@@ -3521,19 +3487,79 @@
       setMobileNavOpen(false);
     }
 
-    function syncMobileNavCurrentModule(tabName) {
+    function syncMobileNavCurrentModule(tabName, subroute = '') {
       if (!mobileNavCurrentModule) {
         return;
       }
-      const activeTabButton = Array.from(tabs).find(tab => tab.dataset.tab === tabName);
-      mobileNavCurrentModule.textContent = activeTabButton ? activeTabButton.textContent.trim() : 'Menú';
+      const activeSection = getSectionForRoute(tabName, subroute || getDefaultSubroute(tabName));
+      mobileNavCurrentModule.textContent = activeSection ? activeSection.label : 'Menu';
     }
 
+    function renderSectionNavigation(moduleName = state.activeTab, subroute = '') {
+      const modulePermissions = getCurrentUserPermissions();
+      const tabPermissions = getCurrentUserTabPermissions(modulePermissions);
+      const normalizedSubroute = getFirstAccessibleSubroute(moduleName, isValidSubroute(moduleName, subroute) ? subroute : getDefaultSubroute(moduleName), modulePermissions, tabPermissions);
+      const activeSection = getSectionForRoute(moduleName, normalizedSubroute);
+      const activeItem = activeSection?.items.find(item => isSectionItemActive(item, moduleName, normalizedSubroute, modulePermissions, tabPermissions));
+
+      document.body.dataset.navSection = activeSection?.id || '';
+      document.body.dataset.navModule = moduleName || '';
+      if (sectionContext) {
+        sectionContext.classList.toggle('field-hidden', !activeSection);
+      }
+      if (sectionKicker) {
+        sectionKicker.textContent = activeSection?.label || '';
+      }
+      if (sectionTitle) {
+        sectionTitle.textContent = activeItem?.label || activeSection?.label || 'Dashboard';
+      }
+
+      if (sectionNav) {
+        sectionNav.replaceChildren();
+        SECTION_NAV_ITEMS.forEach(section => {
+          const firstAccessibleItem = getFirstAccessibleSectionItem(section, modulePermissions, tabPermissions);
+          if (!firstAccessibleItem) {
+            return;
+          }
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'section-nav-tab';
+          button.textContent = section.label;
+          setRouteButtonState(button, section.id === activeSection?.id);
+          button.addEventListener('click', () => {
+            setActiveTab(firstAccessibleItem.moduleName, { subroute: getSectionItemTargetSubroute(firstAccessibleItem, modulePermissions, tabPermissions) });
+          });
+          sectionNav.appendChild(button);
+        });
+      }
+
+      if (sectionSubnav) {
+        sectionSubnav.replaceChildren();
+        const visibleItems = getVisibleSectionItems(activeSection, modulePermissions, tabPermissions);
+        sectionSubnav.classList.toggle('field-hidden', visibleItems.length <= 1);
+        visibleItems.forEach(item => {
+          const targetSubroute = getSectionItemTargetSubroute(item, modulePermissions, tabPermissions);
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.className = 'section-subnav-tab';
+          button.textContent = item.label;
+          setRouteButtonState(button, isSectionItemActive(item, moduleName, normalizedSubroute, modulePermissions, tabPermissions));
+          button.addEventListener('click', () => {
+            setActiveTab(item.moduleName, { subroute: targetSubroute });
+          });
+          sectionSubnav.appendChild(button);
+        });
+      }
+    }
     function applyModuleSubroute(moduleName, subroute = '') {
-      const normalizedSubroute = isValidSubroute(moduleName, subroute) ? subroute : getDefaultSubroute(moduleName);
+      const normalizedSubroute = getFirstAccessibleSubroute(moduleName, isValidSubroute(moduleName, subroute) ? subroute : getDefaultSubroute(moduleName));
 
       if (moduleName === 'dashboard') {
-        dashboardTabs.forEach(button => setRouteButtonState(button, button.dataset.dashboardTab === normalizedSubroute));
+        dashboardTabs.forEach(button => {
+          const allowed = canAccessSubroute('dashboard', button.dataset.dashboardTab);
+          setPermissionButtonVisibility(button, allowed);
+          setRouteButtonState(button, allowed && button.dataset.dashboardTab === normalizedSubroute);
+        });
         dashboardOverviewPanel.classList.toggle('active', normalizedSubroute === 'overview');
         dashboardCashflowPanel.classList.toggle('active', normalizedSubroute === 'cashflow');
         dashboardIncomeStatementPanel.classList.toggle('active', normalizedSubroute === 'income-statement');
@@ -3541,21 +3567,33 @@
       }
 
       if (moduleName === 'compras') {
-        purchaseTabs.forEach(button => setRouteButtonState(button, button.dataset.tab === normalizedSubroute));
+        purchaseTabs.forEach(button => {
+          const allowed = canAccessSubroute('compras', button.dataset.tab);
+          setPermissionButtonVisibility(button, allowed);
+          setRouteButtonState(button, allowed && button.dataset.tab === normalizedSubroute);
+        });
         purchaseNewPanel.classList.toggle('active', normalizedSubroute === 'new');
         purchaseRegistroPanel.classList.toggle('active', normalizedSubroute === 'registro');
         purchasePayablesPanel.classList.toggle('active', normalizedSubroute === 'payables');
       }
 
       if (moduleName === 'ventas') {
-        saleTabs.forEach(button => setRouteButtonState(button, button.dataset.saleTab === normalizedSubroute));
+        saleTabs.forEach(button => {
+          const allowed = canAccessSubroute('ventas', button.dataset.saleTab);
+          setPermissionButtonVisibility(button, allowed);
+          setRouteButtonState(button, allowed && button.dataset.saleTab === normalizedSubroute);
+        });
         saleNewPanel.classList.toggle('active', normalizedSubroute === 'new');
         saleRegistroPanel.classList.toggle('active', normalizedSubroute === 'registro');
         saleReceivablesPanel.classList.toggle('active', normalizedSubroute === 'receivables');
       }
 
       if (moduleName === 'pagos') {
-        paymentTabs.forEach(button => setRouteButtonState(button, button.dataset.paymentTab === normalizedSubroute));
+        paymentTabs.forEach(button => {
+          const allowed = canAccessSubroute('pagos', button.dataset.paymentTab);
+          setPermissionButtonVisibility(button, allowed);
+          setRouteButtonState(button, allowed && button.dataset.paymentTab === normalizedSubroute);
+        });
         paymentNewPanel.classList.toggle('active', normalizedSubroute === 'new');
         paymentRegistroPanel.classList.toggle('active', normalizedSubroute === 'registro');
         paymentPendingPanel.classList.toggle('active', normalizedSubroute === 'pending');
@@ -3564,7 +3602,11 @@
 
       if (moduleName === 'efectivo') {
         const isOverviewTab = normalizedSubroute === 'cash' || normalizedSubroute === 'bank';
-        fundTabs.forEach(button => setRouteButtonState(button, button.dataset.fundTab === normalizedSubroute));
+        fundTabs.forEach(button => {
+          const allowed = canAccessSubroute('efectivo', button.dataset.fundTab);
+          setPermissionButtonVisibility(button, allowed);
+          setRouteButtonState(button, allowed && button.dataset.fundTab === normalizedSubroute);
+        });
         fundOverviewPanel.classList.toggle('field-hidden', !isOverviewTab);
         syncFundSummaryCards(normalizedSubroute);
         fundSettingsPanel.classList.toggle('active', normalizedSubroute === 'settings');
@@ -3575,14 +3617,22 @@
       }
 
       if (moduleName === 'sabores') {
-        flavorModuleTabs.forEach(button => setRouteButtonState(button, button.dataset.flavorModuleTab === normalizedSubroute));
+        flavorModuleTabs.forEach(button => {
+          const allowed = canAccessSubroute('sabores', button.dataset.flavorModuleTab);
+          setPermissionButtonVisibility(button, allowed);
+          setRouteButtonState(button, allowed && button.dataset.flavorModuleTab === normalizedSubroute);
+        });
         flavorModuleFlavorsPanel.classList.toggle('active', normalizedSubroute === 'flavors');
         flavorModuleToppingsPanel.classList.toggle('active', normalizedSubroute === 'toppings');
         flavorModuleSaucesPanel.classList.toggle('active', normalizedSubroute === 'sauces');
       }
 
       if (moduleName === 'inventario') {
-        inventoryTabs.forEach(button => setRouteButtonState(button, button.dataset.inventoryTab === normalizedSubroute));
+        inventoryTabs.forEach(button => {
+          const allowed = canAccessSubroute('inventario', button.dataset.inventoryTab);
+          setPermissionButtonVisibility(button, allowed);
+          setRouteButtonState(button, allowed && button.dataset.inventoryTab === normalizedSubroute);
+        });
         inventorySummaryPanel.classList.toggle('active', normalizedSubroute === 'summary');
         inventoryKardexPanel.classList.toggle('active', normalizedSubroute === 'kardex');
         inventoryInitialPanel.classList.toggle('active', normalizedSubroute === 'initial');
@@ -3597,7 +3647,7 @@
       if (!canAccessModule(tabName)) {
         tabName = getFirstAccessibleModule();
       }
-      const normalizedSubroute = isValidSubroute(tabName, subroute) ? subroute : getDefaultSubroute(tabName);
+      const normalizedSubroute = getFirstAccessibleSubroute(tabName, isValidSubroute(tabName, subroute) ? subroute : getDefaultSubroute(tabName));
       state.activeTab = tabName;
       try {
         window.localStorage.setItem(ACTIVE_TAB_STORAGE_KEY, tabName);
@@ -3606,7 +3656,8 @@
       tabs.forEach(tab => setRouteButtonState(tab, tab.dataset.tab === tabName));
       modulePanels.forEach(panel => panel.classList.toggle('active', panel.id === `module-${tabName}`));
       applyModuleSubroute(tabName, normalizedSubroute);
-      syncMobileNavCurrentModule(tabName);
+      renderSectionNavigation(tabName, normalizedSubroute);
+      syncMobileNavCurrentModule(tabName, normalizedSubroute);
       closeMobileNav();
       if (tabName === 'dashboard') {
         renderDashboard();
@@ -3686,11 +3737,7 @@
     function populateSelects() {
       refreshRecipeRowsOptions();
       refreshPurchaseLinesOptions();
-      if (salesComposer?.refreshSaleLinesOptions) {
-        salesComposer.refreshSaleLinesOptions();
-      } else {
-        refreshSaleLinesOptions();
-      }
+      salesComposer.refreshSaleLinesOptions();
       refreshSaleExtraCatalogOptions();
       renderDashboard();
       initializeSearchableProductPickers(document);
@@ -3711,17 +3758,13 @@
         addPurchaseLine();
       }
       if (!saleLines.querySelector('.purchase-row')) {
-        if (salesComposer?.addSaleLine) {
-          salesComposer.addSaleLine();
-        } else {
-          addSaleLine();
-        }
+        salesComposer.addSaleLine();
       }
       renderPurchaseInfo();
       renderPurchaseHistory();
       renderPurchaseRegistro();
       renderPurchasePayables();
-      renderSaleInfo();
+      salesComposer.renderSaleInfo();
       renderSaleRegistro();
       renderSaleReceivables();
       renderPaymentCategoryOptions();
@@ -3741,11 +3784,7 @@
     }
 
     function formatDate(dateString) {
-      const normalizedValue = String(dateString || '');
-      const dateOnlyMatch = normalizedValue.match(/^(\d{4})-(\d{2})-(\d{2})(?:T00:00:00(?:\.000)?Z)?$/);
-      const date = dateOnlyMatch
-        ? new Date(Number(dateOnlyMatch[1]), Number(dateOnlyMatch[2]) - 1, Number(dateOnlyMatch[3]))
-        : new Date(dateString);
+      const date = businessDate(dateString);
       return date.toLocaleDateString('es-ES', { day: '2-digit', month: 'short', year: 'numeric' });
     }
 
@@ -3833,6 +3872,11 @@
       );
     }
 
+    function confirmedPayment(result, record) {
+      if (!record || result.replayed || !result.paymentEntryId) return null;
+      return record.paymentHistory?.find(entry => String(entry.id) === String(result.paymentEntryId)) || null;
+    }
+
     function getLastRecordPayment(record, totalAmount = 0) {
       const history = getNormalizedRecordPaymentHistory(record, totalAmount);
       return history.length ? history[history.length - 1] : null;
@@ -3842,7 +3886,7 @@
       if (balanceDue <= 0.0001) {
         return { key: 'success', label: 'Pagada' };
       }
-      const dueDate = dueDateValue ? new Date(dueDateValue) : null;
+      const dueDate = dueDateValue ? businessDate(dueDateValue) : null;
       const today = new Date();
       today.setHours(0, 0, 0, 0);
       if (dueDate && !Number.isNaN(dueDate.getTime()) && dueDate < today) {
@@ -3921,24 +3965,9 @@
       return `${prefix}-${String(maxSequence + 1).padStart(4, '0')}`;
     }
 
-    function startEditPurchasePaymentEntry(paymentEntry) {
-      if (!paymentEntry) {
-        return;
-      }
-      editingPurchasePaymentEntryId = paymentEntry.id;
-      purchasePayableMethodInput.value = paymentEntry.paymentMethod || 'efectivo';
-      purchasePayableDateInput.value = getDateInputValue(paymentEntry.date, getTodayInputValue());
-      purchasePayableAmountInput.value = Number(paymentEntry.amount || 0).toFixed(2);
-      purchasePayableReferenceInput.value = paymentEntry.paymentReference || '';
-      updatePurchasePayableReferenceVisibility();
-      purchasePayableModalTitle.textContent = 'Editar abono';
-      submitPurchasePayableButton.textContent = 'Guardar cambios';
-      setPurchasePayableStatus('Corrige el método, la referencia o la fecha del abono seleccionado.');
-    }
-
     function updateNextSaleDocumentNumber() {
       if (!saleDocumentInput) return;
-      saleDocumentInput.value = buildNextDocumentNumber(state.sales, 'FV');
+      saleDocumentInput.value = state.salesCatalog?.nextDocument || buildNextDocumentNumber(state.sales, 'FV');
     }
 
     function calculatePurchaseTotalAmount() {
@@ -4423,82 +4452,23 @@
 
     function getActionIcon(label) {
       const normalizedLabel = String(label || '').trim().toLowerCase();
-      if (normalizedLabel.includes('estado de cuenta') || normalizedLabel.includes('recibo')) return '🧾';
-      if (normalizedLabel.includes('abono') || normalizedLabel.includes('pago')) return '💵';
-      if (normalizedLabel.includes('editar')) return '✎';
-      return '⚙';
+      if (normalizedLabel.includes('estado de cuenta') || normalizedLabel.includes('recibo')) {
+        return '<span class="action-glyph action-glyph-receipt" aria-hidden="true"></span>';
+      }
+      if (normalizedLabel.includes('abono') || normalizedLabel.includes('pago')) {
+        return '<span class="action-glyph action-glyph-payment" aria-hidden="true"></span>';
+      }
+      if (normalizedLabel.includes('editar')) {
+        return '<span class="action-glyph action-glyph-edit" aria-hidden="true"></span>';
+      }
+      if (normalizedLabel.includes('eliminar')) {
+        return '<span class="action-glyph action-glyph-delete" aria-hidden="true"></span>';
+      }
+      return '<span class="action-glyph action-glyph-settings" aria-hidden="true"></span>';
     }
-
-    function startEditPayment(paymentId) {
-      const payment = state.payments.find(item => String(item.id) === String(paymentId));
-      if (!payment) {
-        paymentStatus.className = 'status error';
-        paymentStatus.textContent = 'No se encontró el pago seleccionado.';
-        return;
-      }
-      editingPaymentId = String(payment.id);
-      paymentDateInput.value = getDateInputValue(payment.fecha, getTodayInputValue());
-      paymentCategoryInput.value = String(payment.categoriaId || '');
-      paymentMethodInput.value = String(payment.paymentMethod || 'efectivo');
-      paymentAmountInput.value = Number(payment.monto || 0).toFixed(2);
-      paymentDescriptionInput.value = payment.descripcion || '';
-      paymentBeneficiaryInput.value = payment.beneficiario || '';
-      paymentReferenceInput.value = payment.paymentMethod === 'efectivo'
-        ? ''
-        : (payment.referencia || '');
-      paymentNoteInput.value = payment.observacion || '';
-      updatePaymentMethodSection();
-      if (paymentSubmitButton) {
-        paymentSubmitButton.textContent = 'Guardar cambios';
-      }
-      if (cancelPaymentEditButton) {
-        cancelPaymentEditButton.classList.remove('field-hidden');
-      }
-      setActiveTab('pagos', { subroute: 'new' });
-      paymentStatus.className = 'status';
-      paymentStatus.textContent = `Editando pago: ${payment.descripcion || 'registro'}.`;
-    }
-
-    function legacyResetExternalDebtFormEditing() {
-      editingExternalDebtId = null;
-      externalDebtForm.reset();
-      applyDefaultDateValues();
-      if (externalDebtSubmitButton) {
-        externalDebtSubmitButton.textContent = 'Registrar deuda externa';
-      }
-      if (cancelExternalDebtEditButton) {
-        cancelExternalDebtEditButton.classList.add('field-hidden');
-      }
-    }
-
-    function startEditExternalDebt(debtId) {
-      const debt = state.externalDebts.find(item => String(item.id) === String(debtId));
-      if (!debt) {
-        setExternalDebtStatus('No se encontró la deuda externa seleccionada.', { error: true });
-        return;
-      }
-      setActiveTab('efectivo', { subroute: 'external' });
-      editingExternalDebtId = String(debt.id);
-      externalDebtTypeInput.value = debt.type || 'por-pagar';
-      externalDebtCategoryInput.value = resolvePaymentCategoryValue(debt.categoria || debt.category || 'gasto');
-      externalDebtDateInput.value = getDateInputValue(debt.fecha, getTodayInputValue());
-      externalDebtDueDateInput.value = getDateInputValue(debt.dueDate, '');
-      externalDebtAmountInput.value = Number(getExternalDebtOriginalAmount(debt) || 0).toFixed(2);
-      externalDebtPartyInput.value = debt.tercero || '';
-      externalDebtConceptInput.value = debt.concepto || '';
-      externalDebtNoteInput.value = debt.observacion || '';
-      if (externalDebtSubmitButton) {
-        externalDebtSubmitButton.textContent = 'Guardar cambios';
-      }
-      if (cancelExternalDebtEditButton) {
-        cancelExternalDebtEditButton.classList.remove('field-hidden');
-      }
-      setExternalDebtStatus(`Editando deuda externa: ${debt.concepto || 'registro'}.`);
-    }
-
     function normalizeMoneyInputValue(input) {
       const rawValue = String(input.value || '').trim().replace(',', '.');
-      if (!rawValue) return;
+      if (!rawValue || input.validity?.stepMismatch) return;
       const numericValue = Number(rawValue);
       if (Number.isNaN(numericValue)) return;
       input.value = numericValue.toFixed(2);
@@ -4518,6 +4488,39 @@
 
     purchasePayableMethodInput.addEventListener('change', () => updatePurchasePayableReferenceVisibility());
     salePayableMethodInput.addEventListener('change', updateSalePayableReferenceVisibility);
+
+    // Keep the same operation on a lost response, including a tab reload.
+    function preparePaymentOperation(kind, id, payload) {
+      const key = JSON.stringify(['mesa-payment', state.auth.user.id, kind, id, payload.paymentEntryId]);
+      const pending = sessionStorage.getItem(key);
+      const original = pending?.startsWith('{') ? JSON.parse(pending) : null;
+      if (original && JSON.stringify(original.payload) !== JSON.stringify(payload)) {
+        if (kind === 'debt') {
+          externalDebtPaymentAccountInput.value = original.payload.account;
+          externalDebtPaymentDateInput.value = original.payload.date;
+          externalDebtPaymentAmountInput.value = original.payload.amount;
+          externalDebtPaymentReferenceInput.value = original.payload.paymentReference;
+          externalDebtPaymentNoteInput.value = original.payload.note;
+        } else {
+          const [method, reference, date, amount] = kind === 'compra'
+            ? [purchasePayableMethodInput, purchasePayableReferenceInput, purchasePayableDateInput, purchasePayableAmountInput]
+            : [salePayableMethodInput, salePayableReferenceInput, salePayableDateInput, salePayableAmountInput];
+          method.value = original.payload.paymentMethod;
+          method.dispatchEvent(new Event('change'));
+          reference.value = original.payload.paymentReference;
+          date.value = original.payload.paidAt;
+          amount.value = original.payload.amount;
+        }
+        throw new Error('Hay un abono sin confirmar. Se restauraron sus datos. Verifica el historial y reintenta el abono original antes de registrar otro.');
+      }
+      const operationId = original?.operationId || pending || crypto.randomUUID();
+      const saved = JSON.stringify({ operationId, payload });
+      if (!pending) sessionStorage.setItem(key, saved);
+      payload.operationId = operationId;
+      return () => {
+        if (sessionStorage.getItem(key) === (pending || saved)) sessionStorage.removeItem(key);
+      };
+    }
 
     purchasePayableForm.addEventListener('submit', async event => {
       event.preventDefault();
@@ -4556,17 +4559,22 @@
 
       try {
         setPurchasePayableStatus('Aplicando pago...');
+        const complete = preparePaymentOperation('compra', payingPurchaseId, payload);
         const response = await fetch(buildApiUrl(`/compras/${encodeURIComponent(payingPurchaseId)}/pagar`), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
         });
         const result = await readApiResponse(response);
+        if (response.ok && String(result?.compra?.id) !== String(payingPurchaseId)) {
+          throw new Error('No se pudo confirmar el abono. Revisa el historial antes de reintentar.');
+        }
+        if (!result?.operationConflict && (response.ok || (response.status === 400 && result?.error))) complete();
         if (!response.ok) {
           throw new Error(result.error || 'No se pudo aplicar el pago.');
         }
         const updatedPurchase = result.compra || null;
-        const latestPayment = updatedPurchase ? getLastRecordPayment(updatedPurchase, getPurchaseTotalAmount(updatedPurchase)) : null;
+        const latestPayment = confirmedPayment(result, updatedPurchase);
 
         purchaseStatus.className = 'status';
         purchaseStatus.textContent = result.message || 'Pago aplicado correctamente.';
@@ -4628,18 +4636,23 @@
 
       try {
         setSalePayableStatus('Aplicando pago...');
+        const complete = preparePaymentOperation('venta', payingSaleId, payload);
         const response = await fetch(buildApiUrl(`/ventas/${encodeURIComponent(payingSaleId)}/pagar`), {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(payload)
         });
         const result = await readApiResponse(response);
+        if (response.ok && String(result?.venta?.id) !== String(payingSaleId)) {
+          throw new Error('No se pudo confirmar el abono. Revisa el historial antes de reintentar.');
+        }
+        if (!result?.operationConflict && (response.ok || (response.status === 400 && result?.error))) complete();
         if (!response.ok) {
           throw new Error(result.error || 'No se pudo aplicar el pago.');
         }
 
         const updatedSale = result.venta || null;
-        const latestPayment = updatedSale ? getLastRecordPayment(updatedSale, getSaleTotalAmount(updatedSale)) : null;
+        const latestPayment = confirmedPayment(result, updatedSale);
 
         saleStatus.className = 'status';
         saleStatus.textContent = result.message || 'Pago aplicado correctamente.';
@@ -4720,11 +4733,13 @@
       }
 
       const snapshot = getPurchaseMixedSnapshot();
-      const totalMixed = snapshot.cash + snapshot.transfer + snapshot.card;
+      const cents = value => Math.round((Number(value) + Number.EPSILON) * 100);
+      const mixedCents = cents(snapshot.cash) + cents(snapshot.transfer) + cents(snapshot.card);
+      const totalMixed = mixedCents / 100;
       if (forSubmit && totalMixed <= 0) {
         return { ok: false, error: 'En método mixto debes indicar al menos un monto mayor a cero.' };
       }
-      if (forSubmit && Math.abs(totalMixed - totalAmount) > 0.01) {
+      if (forSubmit && mixedCents !== cents(totalAmount)) {
         return { ok: false, error: 'En compras con método mixto, el desglose debe cuadrar exactamente con el total.' };
       }
       if (forSubmit && snapshot.transfer > 0 && !snapshot.transferReference) {
@@ -4764,7 +4779,7 @@
       const shouldShowReference = !isMixed && requiresPaymentReference(cashMethodInput.value);
       cashReferenceRow.classList.toggle('field-hidden', !shouldShowReference);
       cashMixedRow?.classList.toggle('field-hidden', !isMixed);
-      cashReferenceInput.required = shouldShowReference;
+      cashReferenceInput.required = purchasePaymentTypeInput.value === 'contado' && shouldShowReference;
       if (!shouldShowReference) {
         cashReferenceInput.value = '';
       }
@@ -4816,426 +4831,6 @@
       updateCashReconciliation();
     }
 
-    function setSaleRowEditing(row, isEditing) {
-      if (isSaleExtraLineRow(row)) {
-        row.classList.toggle('is-editing', isEditing);
-        row.querySelector('.sale-extra-source').disabled = false;
-        row.querySelector('.sale-quantity').disabled = false;
-        row.querySelector('.sale-price').disabled = false;
-        const toggleButton = row.querySelector('.toggle-sale-line');
-        toggleButton.textContent = isEditing ? '✓' : '✎';
-        toggleButton.title = isEditing ? 'Guardar extra' : 'Editar extra';
-        toggleButton.setAttribute('aria-label', isEditing ? 'Guardar extra' : 'Editar extra');
-        syncSearchablePickerTrigger(row.querySelector('.sale-extra-source'));
-        return;
-      }
-      row.classList.toggle('is-editing', isEditing);
-      row.querySelector('.sale-product-source').disabled = !isEditing;
-      row.querySelector('.sale-quantity').disabled = !isEditing;
-      row.querySelector('.sale-price').disabled = !isEditing;
-      row.dataset.flavorEditorOpen = isEditing ? (row.dataset.flavorEditorOpen || 'false') : 'false';
-      const toggleButton = row.querySelector('.toggle-sale-line');
-      toggleButton.textContent = isEditing ? '✓' : '✎';
-      toggleButton.title = isEditing ? 'Guardar fila' : 'Editar fila';
-      toggleButton.setAttribute('aria-label', isEditing ? 'Guardar fila' : 'Editar fila');
-      syncSearchablePickerTrigger(row.querySelector('.sale-product-source'));
-      updateSaleRowFlavorSection(row);
-    }
-
-    function addSaleExtraLine(parentRow, addon = {}, startEditing = true) {
-      const parentLineId = String(parentRow?.dataset?.lineId || '');
-      const row = document.createElement('div');
-      row.className = 'purchase-row sale-line-row sale-extra-line-row';
-      row.dataset.parentLineId = parentLineId;
-      row.dataset.lineId = createSaleLineId();
-      row.innerHTML = `
-        <div class="field">
-          <div class="sale-extra-source-wrap">
-            <select class="sale-extra-source" required>
-              ${buildSaleExtraSelectOptions(addon.nombre || '')}
-            </select>
-          </div>
-        </div>
-        <div class="field">
-          <input type="number" class="sale-quantity" min="1" step="1" placeholder="Cant." value="${addon.cantidad !== undefined ? escapeHtml(addon.cantidad) : ''}" required />
-        </div>
-        <div class="field">
-          <input type="number" class="sale-price" min="0" step="0.01" placeholder="Precio" value="${addon.precio !== undefined ? escapeHtml(addon.precio) : ''}" required />
-        </div>
-        <div class="field">
-          <div class="purchase-line-total">C$0,00</div>
-        </div>
-        <div class="field">
-          <div class="purchase-row-actions">
-            <button type="button" class="secondary-btn action-icon-btn toggle-sale-line" title="Guardar extra" aria-label="Guardar extra">✓</button>
-            <button type="button" class="delete-product action-icon-btn remove-sale-line" title="Eliminar extra" aria-label="Eliminar extra">🗑</button>
-          </div>
-        </div>
-      `;
-
-      const sourceInput = row.querySelector('.sale-extra-source');
-      const quantityInput = row.querySelector('.sale-quantity');
-      const priceInput = row.querySelector('.sale-price');
-      const toggleButton = row.querySelector('.toggle-sale-line');
-      const removeButton = row.querySelector('.remove-sale-line');
-      initializeSearchableProductPickers(row);
-
-      function syncExtraCatalogSelection() {
-        const catalogItem = findSaleExtraCatalogItem(sourceInput.value);
-        if (!catalogItem) {
-          row.dataset.extraCatalogName = '';
-          row.dataset.extraAutoPrice = '';
-          updateSaleRowTotal(row);
-          renderSaleInfo();
-          return;
-        }
-
-        const previousCatalogName = row.dataset.extraCatalogName || '';
-        const previousAutoPrice = row.dataset.extraAutoPrice || '';
-        const currentPriceValue = String(priceInput.value || '').trim();
-        const nextAutoPrice = Number(catalogItem.price || 0) ? Number(catalogItem.price).toFixed(2) : '';
-        const shouldReplacePrice = !currentPriceValue || currentPriceValue === previousAutoPrice || previousCatalogName !== catalogItem.name;
-
-        row.dataset.extraCatalogName = catalogItem.name;
-        row.dataset.extraAutoPrice = nextAutoPrice;
-        if (shouldReplacePrice) {
-          priceInput.value = nextAutoPrice;
-        }
-        updateSaleRowTotal(row);
-        renderSaleInfo();
-      }
-
-      row.addEventListener('click', event => {
-        if (event.target instanceof HTMLElement && event.target.closest('button, input, select')) {
-          setActiveSaleRow(row);
-          return;
-        }
-        setActiveSaleRow(row);
-      });
-
-      sourceInput.addEventListener('change', () => {
-        syncExtraCatalogSelection();
-      });
-      quantityInput.addEventListener('input', () => {
-        updateSaleRowTotal(row);
-        renderSaleInfo();
-      });
-      priceInput.addEventListener('input', () => {
-        updateSaleRowTotal(row);
-        renderSaleInfo();
-      });
-      priceInput.addEventListener('blur', () => normalizeMoneyInputValue(priceInput));
-      priceInput.addEventListener('blur', () => updateSaleRowTotal(row));
-      toggleButton.addEventListener('click', () => {
-        const isEditing = row.classList.contains('is-editing');
-        if (isEditing) {
-          const parsed = parseSaleExtraLine(row);
-          if (!parsed.addon) {
-            saleStatus.className = 'status error';
-            saleStatus.textContent = 'Completa nombre, cantidad y precio del extra antes de guardarlo.';
-            return;
-          }
-          saleStatus.className = 'status';
-          saleStatus.textContent = 'Extra, salsa o aderezo listo en la hoja de venta.';
-        }
-        setSaleRowEditing(row, !isEditing);
-      });
-      removeButton.addEventListener('click', () => {
-        if (activeSaleRow === row) {
-          activeSaleRow = getSaleProductRowForExtraTarget(row);
-        }
-        row.remove();
-        renderSaleInfo();
-      });
-
-      saleLines.appendChild(row);
-      setActiveSaleRow(row);
-      setSaleRowEditing(row, startEditing);
-      syncExtraCatalogSelection();
-      updateSaleRowTotal(row);
-      renderSaleInfo();
-    }
-
-    function addSaleLine(selectedId = '', initialQuantity = '', initialPrice = '', startEditing = true) {
-      const row = document.createElement('div');
-      row.className = 'purchase-row sale-line-row';
-      row.dataset.lineId = createSaleLineId();
-      row.innerHTML = `
-        <div class="field">
-          <select class="sale-product-source" required>
-            ${buildOptions(selectedId)}
-          </select>
-        </div>
-        <div class="field">
-          <input type="number" class="sale-quantity" min="1" step="1" placeholder="Ej. 2" value="${initialQuantity}" required />
-        </div>
-        <div class="field">
-          <input type="number" class="sale-price" min="0" step="0.01" placeholder="Ej. 120" value="${initialPrice}" required />
-        </div>
-        <div class="field">
-          <div class="purchase-line-total">C$0,00</div>
-        </div>
-        <div class="field">
-          <div class="purchase-row-actions">
-            <button type="button" class="secondary-btn action-icon-btn toggle-sale-line" title="Guardar fila" aria-label="Guardar fila">✓</button>
-            <button type="button" class="secondary-btn action-icon-btn toggle-sale-flavor-editor" title="Abrir personalización" aria-label="Abrir personalización">⚙</button>
-            <button type="button" class="delete-product action-icon-btn remove-sale-line" title="Eliminar fila" aria-label="Eliminar fila">🗑</button>
-          </div>
-        </div>
-        <div class="field sale-flavor-field field-hidden">
-          <div class="sale-flavor-editor field-hidden">
-            <div class="sale-flavor-editor-header">
-              <div class="sale-flavor-editor-title">
-                <strong>Personalización del producto</strong>
-                <span>Administra sabores, toppings incluidos y salsas o aderezos desde este cuadro.</span>
-              </div>
-              <button type="button" class="secondary-btn close-sale-flavor-editor">Cerrar</button>
-            </div>
-            <div class="sale-flavor-summary sale-flavor-modal-summary"></div>
-            <div class="sale-customization-section sale-flavor-section field-hidden">
-              <div class="sale-customization-section-header">
-                <strong>Helado por sabores</strong>
-                <span>Distribuye las pelotas del producto</span>
-              </div>
-              <div class="sale-flavor-rows"></div>
-              <div class="sale-flavor-editor-actions">
-                <button type="button" class="secondary-btn add-sale-flavor-row">Agregar sabor</button>
-              </div>
-            </div>
-            <div class="sale-customization-section">
-              <div class="sale-customization-section-header">
-                <strong>Toppings incluidos</strong>
-                <span>Estos ya van incluidos en el precio del producto</span>
-              </div>
-              <div class="sale-addon-rows sale-topping-addon-rows"></div>
-              <div class="sale-flavor-editor-actions">
-                <button type="button" class="secondary-btn add-sale-addon-row">Agregar topping</button>
-              </div>
-            </div>
-            <div class="sale-customization-section">
-              <div class="sale-customization-section-header">
-                <strong>Salsas / aderezos</strong>
-                <span>Agrega salsas o aderezos desde este cuadro de personalización</span>
-              </div>
-              <div class="sale-sauce-addon-rows sale-addon-rows"></div>
-              <div class="sale-flavor-editor-actions">
-                <button type="button" class="secondary-btn add-sale-sauce-addon-row">Agregar salsa</button>
-              </div>
-            </div>
-          </div>
-        </div>
-      `;
-      const select = row.querySelector('.sale-product-source');
-      const removeButton = row.querySelector('.remove-sale-line');
-      const toggleButton = row.querySelector('.toggle-sale-line');
-      const toggleFlavorEditorButton = row.querySelector('.toggle-sale-flavor-editor');
-      const closeFlavorEditorButton = row.querySelector('.close-sale-flavor-editor');
-      const addFlavorButton = row.querySelector('.add-sale-flavor-row');
-      const addAddonButton = row.querySelector('.add-sale-addon-row');
-      const addSauceAddonButton = row.querySelector('.add-sale-sauce-addon-row');
-      const salePriceField = row.querySelector('.sale-price');
-      initializeSearchableProductPickers(row);
-      row.addEventListener('click', event => {
-        if (event.target instanceof HTMLElement && event.target.closest('button, input, select')) {
-          setActiveSaleRow(row);
-          return;
-        }
-        setActiveSaleRow(row);
-      });
-      row.querySelectorAll('.sale-quantity, .sale-price').forEach(input => input.addEventListener('input', () => {
-        syncSaleFlavorSummary(row);
-        updateSaleRowTotal(row);
-        renderSaleInfo();
-      }));
-      select.addEventListener('change', () => {
-        setActiveSaleRow(row);
-        row.dataset.flavorEditorOpen = 'false';
-        row.querySelector('.sale-flavor-rows').innerHTML = '';
-        row.querySelectorAll('.sale-addon-rows').forEach(container => {
-          container.innerHTML = '';
-        });
-        updateSaleRowFlavorSection(row);
-        updateSaleRowTotal(row);
-        renderSaleInfo();
-      });
-      toggleFlavorEditorButton.addEventListener('click', () => {
-        if (!findProductById(select.value)) {
-          return;
-        }
-        setActiveSaleRow(row);
-        if (row.dataset.flavorEditorOpen !== 'true') {
-          closeAllSaleCustomizationEditors(row);
-          if (!row.classList.contains('is-editing')) {
-            setSaleRowEditing(row, true);
-          }
-          row.dataset.flavorEditorOpen = 'true';
-        } else {
-          row.dataset.flavorEditorOpen = 'false';
-        }
-        updateSaleRowFlavorSection(row);
-      });
-      closeFlavorEditorButton.addEventListener('click', () => {
-        row.dataset.flavorEditorOpen = 'false';
-        updateSaleRowFlavorSection(row);
-      });
-      addFlavorButton.addEventListener('click', () => {
-        setActiveSaleRow(row);
-        addSaleFlavorRow(row);
-        updateSaleRowFlavorSection(row);
-        renderSaleInfo();
-      });
-      addAddonButton.addEventListener('click', () => {
-        setActiveSaleRow(row);
-        addSaleIncludedToppingRow(row);
-        updateSaleRowFlavorSection(row);
-        renderSaleInfo();
-      });
-      addSauceAddonButton.addEventListener('click', () => {
-        setActiveSaleRow(row);
-        addSaleSauceAddonRow(row);
-        updateSaleRowFlavorSection(row);
-        renderSaleInfo();
-      });
-      salePriceField.addEventListener('blur', () => normalizeMoneyInputValue(salePriceField));
-      salePriceField.addEventListener('blur', () => updateSaleRowTotal(row));
-      toggleButton.addEventListener('click', () => {
-        const isEditing = row.classList.contains('is-editing');
-        if (isEditing) {
-          const quantityValue = Number(row.querySelector('.sale-quantity').value);
-          const priceValue = Number(row.querySelector('.sale-price').value);
-          const producto = findProductById(select.value);
-          const selectedFlavors = getSaleLineSelectedFlavors(row);
-          const addonState = getSaleLineAddonState(row);
-          const expectedScoops = getExpectedScoopsForLine(row);
-          const assignedScoops = selectedFlavors.reduce((sum, flavor) => sum + Number(flavor.porciones || 0), 0);
-          if (!select.value || quantityValue <= 0 || Number.isNaN(priceValue)) {
-            saleStatus.className = 'status error';
-            saleStatus.textContent = 'Completa producto, cantidad y precio antes de guardar la fila.';
-            return;
-          }
-          if (addonState.hasInvalid) {
-            saleStatus.className = 'status error';
-            saleStatus.textContent = 'Cada topping incluido, salsa, aderezo o extra debe tener nombre, cantidad y precio válidos cuando corresponda.';
-            return;
-          }
-          if (productUsesFlavors(producto) && !selectedFlavors.length) {
-            saleStatus.className = 'status error';
-            saleStatus.textContent = 'Selecciona al menos un sabor para los productos vendidos por pelotitas.';
-            return;
-          }
-          if (productUsesFlavors(producto) && assignedScoops !== expectedScoops) {
-            saleStatus.className = 'status error';
-            saleStatus.textContent = `Debes distribuir exactamente ${expectedScoops} pelotas entre los sabores.`;
-            return;
-          }
-          saleStatus.className = 'status';
-          saleStatus.textContent = 'Producto listo en la tabla de venta.';
-        }
-        setSaleRowEditing(row, !isEditing);
-      });
-      removeButton.addEventListener('click', () => {
-        if (activeSaleRow === row) {
-          activeSaleRow = null;
-        }
-        const linkedExtraRows = getLinkedSaleExtraRows(row);
-        row.dataset.flavorEditorOpen = 'false';
-        linkedExtraRows.forEach(extraRow => extraRow.remove());
-        row.remove();
-        if (!saleLines.querySelector('.purchase-row')) {
-          addSaleLine();
-        }
-        syncSaleCustomizationWindowState();
-        renderSaleInfo();
-      });
-      saleLines.appendChild(row);
-      setActiveSaleRow(row);
-      updateSaleRowFlavorSection(row);
-      setSaleRowEditing(row, startEditing);
-      updateSaleRowTotal(row);
-      renderSaleInfo();
-    }
-
-    function refreshSaleLinesOptions() {
-      saleLines.querySelectorAll('.purchase-row').forEach(row => {
-        if (isSaleExtraLineRow(row)) {
-          const select = row.querySelector('.sale-extra-source');
-          const currentValue = select.value;
-          select.innerHTML = buildSaleExtraSelectOptions(currentValue);
-          select.value = currentValue;
-          syncSearchablePickerTrigger(select);
-          return;
-        }
-        const select = row.querySelector('.sale-product-source');
-        const currentValue = select.value;
-        select.innerHTML = buildOptions(currentValue);
-        select.value = currentValue;
-        syncSearchablePickerTrigger(select);
-        updateSaleRowFlavorSection(row);
-      });
-    }
-
-    function calculateSaleTotalAmount() {
-      const rows = Array.from(saleLines.querySelectorAll('.purchase-row'));
-      return rows.reduce((sum, row) => sum + calculateSaleLineTotal(row), 0);
-    }
-
-    function updateSaleCashReconciliation() {
-      const totalAmount = calculateSaleTotalAmount();
-      const received = Number(saleCashReceivedInput.value);
-      const safeReceived = Number.isNaN(received) ? 0 : received;
-      const change = Math.max(safeReceived - totalAmount, 0);
-      saleCashTotalText.textContent = formatCurrency(totalAmount);
-      saleCashChangeText.textContent = formatCurrency(change);
-    }
-
-    function updateSaleReferenceVisibility() {
-      const shouldShowReference = requiresPaymentReference(saleCashMethodInput.value);
-      saleCashReferenceRow.classList.toggle('field-hidden', !shouldShowReference);
-      saleCashReferenceInput.required = shouldShowReference;
-      if (!shouldShowReference) {
-        saleCashReferenceInput.value = '';
-      }
-    }
-
-    function renderSaleInfo() {
-      const rows = Array.from(saleLines.querySelectorAll('.purchase-row'));
-      if (!rows.length) {
-        saleInfo.textContent = 'Agrega al menos un producto a la factura.';
-        saleTotal.textContent = 'C$0,00';
-        updateSaleCashReconciliation();
-        return;
-      }
-      const productRows = rows.filter(isSaleProductLineRow);
-      const extraRows = rows.filter(isSaleExtraLineRow);
-      const totalAmount = calculateSaleTotalAmount();
-      const formattedTotal = formatCurrency(totalAmount);
-      const expectedScoops = productRows.reduce((sum, row) => sum + getExpectedScoopsForLine(row), 0);
-      const assignedScoops = productRows.reduce((sum, row) => sum + getSaleLineSelectedFlavors(row).reduce((rowSum, flavor) => rowSum + Number(flavor.porciones || 0), 0), 0);
-      const modalAddonsTotal = productRows.reduce((sum, row) => sum + calculateSaleAddonsTotal(getSaleLineAddons(row)), 0);
-      const modalComponentsTotal = productRows.reduce((sum, row) => sum + (salesComposer?.calculateSaleComponentsTotal?.(row) || 0), 0);
-      const extraLinesTotal = extraRows.reduce((sum, row) => sum + calculateSaleLineTotal(row), 0);
-      saleInfo.innerHTML = `<strong>${rows.length} líneas</strong> · Productos: ${productRows.length}${extraRows.length ? ` · Extras: ${extraRows.length}` : ''} · Total estimado: ${formattedTotal}${modalAddonsTotal || extraLinesTotal ? ` · Adicionales: ${formatCurrency(modalAddonsTotal + extraLinesTotal)}` : ''}${expectedScoops ? ` · Pelotas asignadas: ${assignedScoops}/${expectedScoops}` : ''}`;
-      saleInfo.innerHTML = `<strong>${rows.length} lineas</strong> - Productos: ${productRows.length}${extraRows.length ? ` - Extras: ${extraRows.length}` : ''} - Total estimado: ${formattedTotal}${modalAddonsTotal || modalComponentsTotal || extraLinesTotal ? ` - Personalizacion: ${formatCurrency(modalAddonsTotal + modalComponentsTotal + extraLinesTotal)}` : ''}${expectedScoops ? ` - Pelotas asignadas: ${assignedScoops}/${expectedScoops}` : ''}`;
-      saleTotal.textContent = formattedTotal;
-      updateSaleCashReconciliation();
-    }
-
-    function updateSalePaymentSection() {
-      const paymentType = salePaymentTypeInput.value;
-      saleDueDateField.classList.toggle('field-hidden', paymentType !== 'credito');
-      if (paymentType === 'contado') {
-        const selectedMethod = saleCashMethodInput.value || 'sin método';
-        openSaleCajaButton.classList.remove('field-hidden');
-        salePaymentSummary.textContent = `Contado activo: ${selectedMethod}. Abre CAJA para cuadre.`;
-      } else {
-        openSaleCajaButton.classList.add('field-hidden');
-        saleCajaFloat.classList.add('field-hidden');
-        salePaymentSummary.textContent = 'Venta a crédito: define fecha de vencimiento.';
-      }
-      updateSaleReferenceVisibility();
-      updateSaleCashReconciliation();
-    }
-
     function getCostStateLabel(state) {
       return String(state || '').toLowerCase() === 'final' ? 'Final' : String(state || '').toLowerCase() === 'provisional' ? 'Provisional' : 'Sin costo';
     }
@@ -5252,7 +4847,7 @@
       if (!venta.fecha || !movement.date) {
         return true;
       }
-      return new Date(movement.date).toDateString() === new Date(venta.fecha).toDateString();
+      return businessDate(movement.date).toDateString() === businessDate(venta.fecha).toDateString();
     }
 
     function findSaleInventoryMovementCost(productId, venta, expectedType, expectedOutput = null, detailNeedle = '') {
@@ -5362,10 +4957,6 @@
       };
     }
 
-    function formatTrackedCostValue(value, { empty = '-' } = {}) {
-      return value === null || value === undefined ? empty : formatCurrency(value);
-    }
-
     function buildControlCostStatusChip(state) {
       const normalized = String(state || '').toLowerCase();
       const chipClass = normalized === 'final' ? 'success' : normalized === 'provisional' ? 'pending' : 'overdue';
@@ -5377,7 +4968,7 @@
       const soldPortions = Number(control?.porcionesVendidas || 0);
       return `
         <div class="table-inline-fields" data-control-close-kind="${escapeHtml(controlKind)}" data-control-id="${safeId}">
-          <button type="button" class="secondary-btn" data-control-close-submit="${safeId}" data-control-close-yield="${escapeHtml(String(soldPortions || 0))}">Cerrar</button>
+          <button type="button" class="secondary-btn icon-leading-btn icon-close" data-control-close-submit="${safeId}" data-control-close-yield="${escapeHtml(String(soldPortions || 0))}">Cerrar</button>
         </div>
       `;
     }
@@ -5418,32 +5009,6 @@
       }
       salePrintActions.classList.remove('field-hidden');
       salePrintSummary.textContent = `Factura ${venta.documento || 'registrada'} lista para impresión.`;
-    }
-
-    function buildPrintablePurchaseItemsMarkup(compra) {
-      if (!Array.isArray(compra?.items) || !compra.items.length) {
-        return '<tr><td colspan="3" style="padding: 10px; text-align: center; color: #64748b;">No hay productos en esta compra.</td></tr>';
-      }
-
-      return compra.items.map((item, index) => {
-        const quantity = Number(item.cantidad || 0);
-        const lineTotal = quantity * Number(item.costo || 0);
-        const linkedLabel = item.flavorName || item.toppingName || item.sauceName || '';
-        const compactDetail = linkedLabel
-          ? `<span class="detail-note">${escapeHtml(linkedLabel)}</span>`
-          : '';
-
-        return `
-          <tr>
-            <td>
-              <strong>${escapeHtml(String(quantity))} x ${escapeHtml(item.nombre || 'Producto')}</strong>
-              ${compactDetail}
-            </td>
-            <td class="text-right">${escapeHtml(formatCurrency(lineTotal))}</td>
-            <td class="text-right">${String(index + 1).padStart(2, '0')}</td>
-          </tr>
-        `;
-      }).join('');
     }
 
     function printPurchaseInvoice(compra) {
@@ -5702,7 +5267,8 @@
       return venta.items.map((item, index) => {
         const quantity = Number(item.cantidad || 0);
         const addonsTotal = calculateSaleAddonsTotal(item.adicionales);
-        const lineTotal = quantity * Number(item.precio || 0) + addonsTotal;
+        const lineTotal = quantity * Number(item.precio || 0) + addonsTotal
+          + calculateSaleComponentsTotal(item.componentes, quantity);
         const personalization = formatSalePersonalization(item);
         const compactPersonalization = personalization && personalization !== 'Sin personalización'
           ? `<span class="detail-note">${escapeHtml(personalization)}</span>`
@@ -6017,51 +5583,12 @@
       exportRowsToPdf('Kardex de inventario', headers, body, `inventario-kardex-${dateStamp}.pdf`);
     }
 
-    function getPaymentCategoryById(categoryId) {
-      return state.paymentCategories.find(item => String(item.id) === String(categoryId)) || null;
-    }
-
-    function resolvePaymentCategoryValue(value) {
-      const rawValue = String(value || '').trim();
-      if (!rawValue) {
-        return '';
-      }
-      const directMatch = state.paymentCategories.find(category => String(category.id) === rawValue);
-      if (directMatch) {
-        return String(directMatch.id);
-      }
-      const normalizedValue = rawValue.toLowerCase();
-      const nameMatch = state.paymentCategories.find(category => String(category.nombre || '').trim().toLowerCase() === normalizedValue);
-      if (nameMatch) {
-        return String(nameMatch.id);
-      }
-      if (normalizedValue === 'gasto') {
-        const gastoMatch = state.paymentCategories.find(category => String(category.nombre || '').trim().toLowerCase() === 'gasto');
-        if (gastoMatch) {
-          return String(gastoMatch.id);
-        }
-      }
-      return '';
-    }
-
-    function legacyGetPaymentCategoryName(payment) {
-      return payment?.categoriaNombre || getPaymentCategoryById(payment?.categoriaId)?.nombre || 'Sin clasificación';
-    }
-
-    function getPaymentCategoryDescription(payment) {
-      return getPaymentCategoryById(payment?.categoriaId)?.descripcion || '';
-    }
-
-    function legacyIsExpensePayment(payment) {
-      return String(getPaymentCategoryDescription(payment) || '').trim().toLowerCase() === 'gasto';
-    }
-
     function getEffectivePaymentOutflowDate(payment) {
       const method = String(payment?.paymentMethod || '').trim().toLowerCase();
       if (method === 'tarjeta-credito') {
-        return payment?.reimbursedAt ? new Date(payment.reimbursedAt) : null;
+        return payment?.reimbursedAt ? businessDate(payment.reimbursedAt) : null;
       }
-      return payment?.fecha ? new Date(payment.fecha) : null;
+      return payment?.fecha ? businessDate(payment.fecha) : null;
     }
 
     function getFundAccountLabel(account) {
@@ -6076,30 +5603,6 @@
       };
     }
 
-    function legacyGetNormalizedFundSettings() {
-      const source = state.fundSettings && typeof state.fundSettings === 'object'
-        ? state.fundSettings
-        : getDefaultFundSettings();
-      const openingCashBalance = Number(source.openingCashBalance || 0);
-      const openingBankBalance = Number(source.openingBankBalance || 0);
-      const minimumCashReserve = Number(source.minimumCashReserve || 0);
-      return {
-        openingCashBalance: Number.isFinite(openingCashBalance) && openingCashBalance >= 0 ? openingCashBalance : 0,
-        openingBankBalance: Number.isFinite(openingBankBalance) && openingBankBalance >= 0 ? openingBankBalance : 0,
-        minimumCashReserve: Number.isFinite(minimumCashReserve) && minimumCashReserve >= 0 ? minimumCashReserve : 0
-      };
-    }
-
-    function syncFundSettingsForm() {
-      if (!fundOpeningCashInput || !fundOpeningBankInput || !fundMinimumCashInput) {
-        return;
-      }
-      const settings = getNormalizedFundSettings();
-      fundOpeningCashInput.value = settings.openingCashBalance.toFixed(2);
-      fundOpeningBankInput.value = settings.openingBankBalance.toFixed(2);
-      fundMinimumCashInput.value = settings.minimumCashReserve.toFixed(2);
-    }
-
     function getFundAccountFromPaymentMethod(method) {
       const normalizedMethod = String(method || '').trim().toLowerCase();
       if (normalizedMethod === 'efectivo') {
@@ -6109,496 +5612,6 @@
         return 'banco';
       }
       return '';
-    }
-
-    function legacyGetFundMovementModuleLabel(moduleName) {
-      switch (String(moduleName || '').trim().toLowerCase()) {
-        case 'ventas':
-          return 'Venta';
-        case 'compras':
-          return 'Compra';
-        case 'pagos':
-          return 'Pago';
-        case 'traslados':
-          return 'Traslado';
-        case 'configuracion':
-          return 'Configuración';
-        default:
-          return 'Movimiento';
-      }
-    }
-
-    function getFundMovementMethodLabel(method) {
-      const normalizedMethod = String(method || '').trim().toLowerCase();
-      if (!normalizedMethod) {
-        return '-';
-      }
-      if (normalizedMethod === 'tarjeta-credito') {
-        return 'Tarjeta de crédito';
-      }
-      if (normalizedMethod === 'ajuste-inicial') {
-        return 'Saldo inicial';
-      }
-      if (normalizedMethod === 'traslado') {
-        return 'Traslado';
-      }
-      return normalizedMethod.charAt(0).toUpperCase() + normalizedMethod.slice(1);
-    }
-
-    function getFundMovementDisplayDate(movement) {
-      return String(movement?.module || '').trim().toLowerCase() === 'configuracion'
-        ? 'Inicial'
-        : formatDate(movement?.date);
-    }
-
-    function legacyBuildFundMovements() {
-      const movementEntries = [];
-      const fundSettings = getNormalizedFundSettings();
-
-      if (fundSettings.openingCashBalance > 0) {
-        movementEntries.push({
-          id: 'opening-cash-balance',
-          account: 'efectivo',
-          direction: 'entrada',
-          amount: fundSettings.openingCashBalance,
-          date: '1970-01-01T00:00:00.000Z',
-          module: 'configuracion',
-          title: 'Saldo inicial',
-          detail: 'Saldo base registrado para efectivo.',
-          reference: null,
-          paymentMethod: 'ajuste-inicial'
-        });
-      }
-
-      if (fundSettings.openingBankBalance > 0) {
-        movementEntries.push({
-          id: 'opening-bank-balance',
-          account: 'banco',
-          direction: 'entrada',
-          amount: fundSettings.openingBankBalance,
-          date: '1970-01-01T00:00:00.000Z',
-          module: 'configuracion',
-          title: 'Saldo inicial',
-          detail: 'Saldo base registrado para bancos.',
-          reference: null,
-          paymentMethod: 'ajuste-inicial'
-        });
-      }
-
-      state.sales.forEach(sale => {
-        getNormalizedRecordPaymentHistory(sale, getSaleTotalAmount(sale)).forEach((payment, index) => {
-          const account = getFundAccountFromPaymentMethod(payment.paymentMethod || payment.account);
-          if (!account) {
-            return;
-          }
-          movementEntries.push({
-            id: `sale-${String(sale.id || '')}-${String(payment.id || index)}`,
-            account,
-            direction: 'entrada',
-            amount: Number(payment.amount || 0),
-            date: payment.date || sale.fecha,
-            module: 'ventas',
-            title: sale.documento || 'Venta',
-            detail: sale.cliente ? `Cliente: ${sale.cliente}` : 'Ingreso por venta',
-            reference: payment.paymentReference || sale.paymentReference || null,
-            paymentMethod: payment.paymentMethod || payment.account || sale.paymentMethod || null
-          });
-        });
-      });
-
-      state.purchases.forEach(purchase => {
-        getNormalizedRecordPaymentHistory(purchase, getPurchaseTotalAmount(purchase)).forEach((payment, index) => {
-          const paymentMethod = String(payment.paymentMethod || payment.account || purchase.paymentMethod || '').trim().toLowerCase();
-          if (paymentMethod === 'tarjeta') {
-            return;
-          }
-          const account = getFundAccountFromPaymentMethod(payment.paymentMethod || payment.account);
-          if (!account) {
-            return;
-          }
-          movementEntries.push({
-            id: `purchase-${String(purchase.id || '')}-${String(payment.id || index)}`,
-            account,
-            direction: 'salida',
-            amount: Number(payment.amount || 0),
-            date: payment.date || purchase.fecha,
-            module: 'compras',
-            title: purchase.documento || 'Compra',
-            detail: purchase.proveedor ? `Proveedor: ${purchase.proveedor}` : 'Salida por compra',
-            reference: payment.paymentReference || purchase.paymentReference || null,
-            paymentMethod: payment.paymentMethod || payment.account || purchase.paymentMethod || null
-          });
-        });
-      });
-
-      state.externalDebts.forEach(debt => {
-        const debtType = String(debt.type || '').trim().toLowerCase() === 'por-cobrar' ? 'por-cobrar' : 'por-pagar';
-        const debtCategory = String(debt.categoria || debt.category || 'gasto').trim();
-        const debtCategoryRecord = state.paymentCategories.find(category => String(category.id) === debtCategory);
-        const debtCategoryName = debtCategoryRecord?.nombre || (debtCategory === 'gasto' ? 'Gasto' : debtCategory || 'Sin clasificación');
-        getNormalizedRecordPaymentHistory(debt, getExternalDebtOriginalAmount(debt)).forEach((payment, index) => {
-          const account = getFundAccountFromPaymentMethod(payment.paymentMethod || payment.account);
-          if (!account) {
-            return;
-          }
-          movementEntries.push({
-            id: `external-debt-${String(debt.id || '')}-${String(payment.id || index)}`,
-            account,
-            direction: debtType === 'por-cobrar' ? 'entrada' : 'salida',
-            amount: Number(payment.amount || 0),
-            date: payment.date || debt.fecha,
-            module: 'deudas-externas',
-            title: debt.concepto || 'Deuda externa',
-            detail: debt.tercero ? `${debtType === 'por-cobrar' ? 'Cobro a' : 'Pago a'} ${debt.tercero}` : 'Movimiento por deuda externa',
-            category: debtCategory,
-            categoryName: debtCategoryName,
-            reference: payment.paymentReference || null,
-            paymentMethod: payment.paymentMethod || payment.account || null
-          });
-        });
-      });
-
-      state.payments.forEach(payment => {
-        const paymentMethod = String(payment.paymentMethod || '').trim().toLowerCase();
-        const account = paymentMethod === 'tarjeta-credito'
-          ? (payment.reimbursedAt ? 'banco' : '')
-          : getFundAccountFromPaymentMethod(paymentMethod);
-        const movementDate = paymentMethod === 'tarjeta-credito'
-          ? payment.reimbursedAt
-          : payment.fecha;
-        if (!account || !movementDate) {
-          return;
-        }
-        movementEntries.push({
-          id: `payment-${String(payment.id || '')}`,
-          account,
-          direction: 'salida',
-          amount: Number(payment.monto || 0),
-          date: movementDate,
-          module: 'pagos',
-          title: getPaymentCategoryName(payment),
-          detail: [payment.descripcion, payment.beneficiario].filter(Boolean).join(' · ') || 'Salida por pago',
-          reference: payment.reimbursementReference || payment.referencia || null,
-          paymentMethod: paymentMethod === 'tarjeta-credito' ? (payment.reimbursementMethod || 'transferencia') : payment.paymentMethod
-        });
-      });
-
-      state.fundTransfers.forEach(transfer => {
-        const amount = Number(transfer.amount || 0);
-        if (amount <= 0) {
-          return;
-        }
-        const detail = transfer.description || `Traslado entre ${getFundAccountLabel(transfer.fromAccount)} y ${getFundAccountLabel(transfer.toAccount)}`;
-        movementEntries.push({
-          id: `transfer-out-${String(transfer.id || '')}`,
-          account: String(transfer.fromAccount || ''),
-          direction: 'salida',
-          amount,
-          date: transfer.fecha || transfer.createdAt,
-          module: 'traslados',
-          title: 'Traslado de fondos',
-          detail,
-          reference: transfer.reference || null,
-          paymentMethod: 'traslado'
-        });
-        movementEntries.push({
-          id: `transfer-in-${String(transfer.id || '')}`,
-          account: String(transfer.toAccount || ''),
-          direction: 'entrada',
-          amount,
-          date: transfer.fecha || transfer.createdAt,
-          module: 'traslados',
-          title: 'Traslado de fondos',
-          detail,
-          reference: transfer.reference || null,
-          paymentMethod: 'traslado'
-        });
-      });
-
-      const runningBalances = { efectivo: 0, banco: 0 };
-      return movementEntries
-        .filter(movement => ['efectivo', 'banco'].includes(String(movement.account || '')) && Number(movement.amount || 0) > 0)
-        .sort((left, right) => {
-          const leftTime = new Date(left.date || 0).getTime();
-          const rightTime = new Date(right.date || 0).getTime();
-          if (leftTime !== rightTime) {
-            return leftTime - rightTime;
-          }
-          return String(left.id || '').localeCompare(String(right.id || ''));
-        })
-        .map(movement => {
-          const signedAmount = movement.direction === 'entrada' ? Number(movement.amount || 0) : Number(movement.amount || 0) * -1;
-          runningBalances[movement.account] += signedAmount;
-          return {
-            ...movement,
-            signedAmount,
-            runningBalance: runningBalances[movement.account]
-          };
-        });
-    }
-
-    function renderFundAccountTable(container, account, movements) {
-      if (!container) {
-        return;
-      }
-      const accountMovements = movements.filter(movement => String(movement.account || '') === String(account)).slice().reverse();
-      if (!accountMovements.length) {
-        container.innerHTML = `<p class="history-empty">Aún no hay movimientos en ${escapeHtml(getFundAccountLabel(account).toLowerCase())}.</p>`;
-        return;
-      }
-
-      container.innerHTML = `
-        <table class="history-table">
-          <thead>
-            <tr>
-              <th>Fecha</th>
-              <th>Origen</th>
-              <th>Documento</th>
-              <th>Detalle</th>
-              <th>Método</th>
-              <th>Entrada</th>
-              <th>Salida</th>
-              <th>Saldo</th>
-              <th>Referencia</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${accountMovements.map(movement => `
-              <tr>
-                <td>${escapeHtml(getFundMovementDisplayDate(movement))}</td>
-                <td>${escapeHtml(getFundMovementModuleLabel(movement.module))}</td>
-                <td><strong>${escapeHtml(movement.title || 'Movimiento')}</strong></td>
-                <td>${movement.detail ? `<div class="field-help">${escapeHtml(movement.detail)}</div>` : '-'}</td>
-                <td>${escapeHtml(getFundMovementMethodLabel(movement.paymentMethod))}</td>
-                <td>${movement.direction === 'entrada' ? formatCurrency(movement.amount) : '-'}</td>
-                <td>${movement.direction === 'salida' ? formatCurrency(movement.amount) : '-'}</td>
-                <td>${formatCurrency(movement.runningBalance)}</td>
-                <td>${escapeHtml(movement.reference || 'N/A')}</td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
-      `;
-
-      syncDynamicTableExport(container, {
-        title: account === 'efectivo' ? 'Movimientos de efectivo' : 'Movimientos de bancos',
-        fileBase: account === 'efectivo' ? 'movimientos-efectivo' : 'movimientos-bancos',
-        sheetName: account === 'efectivo' ? 'Movimientos Efectivo' : 'Movimientos Bancos'
-      });
-    }
-
-    function legacyRenderFundsModule() {
-      const settings = getNormalizedFundSettings();
-      const fundMovements = buildFundMovements();
-      const cashBalance = fundMovements.filter(movement => movement.account === 'efectivo').reduce((last, movement) => movement.runningBalance, 0);
-      const bankBalance = fundMovements.filter(movement => movement.account === 'banco').reduce((last, movement) => movement.runningBalance, 0);
-      const cashAvailable = Math.max(cashBalance - settings.minimumCashReserve, 0);
-      const cashDeficit = Math.max(settings.minimumCashReserve - cashBalance, 0);
-      if (fundCashBalance) {
-        fundCashBalance.textContent = formatCurrency(cashBalance);
-      }
-      if (fundCashMinimum) {
-        fundCashMinimum.textContent = formatCurrency(settings.minimumCashReserve);
-      }
-      if (fundCashAvailable) {
-        fundCashAvailable.textContent = formatCurrency(cashAvailable);
-      }
-      if (fundBankBalance) {
-        fundBankBalance.textContent = formatCurrency(bankBalance);
-      }
-      if (fundCashReserveNote) {
-        fundCashReserveNote.textContent = cashDeficit > 0
-          ? `La caja está ${formatCurrency(cashDeficit)} por debajo del fondo mínimo configurado.`
-          : `Puedes mover ${formatCurrency(cashAvailable)} de efectivo sin tocar el fondo mínimo de caja.`;
-      }
-      syncFundSettingsForm();
-      renderFundAccountTable(fundCashRecords, 'efectivo', fundMovements);
-      renderFundAccountTable(fundBankRecords, 'banco', fundMovements);
-      renderExternalDebtsPanel();
-    }
-
-    function legacySetExternalDebtStatus(message, options = {}) {
-      if (!externalDebtStatus) {
-        return;
-      }
-      externalDebtStatus.className = options.error ? 'status error' : 'status';
-      externalDebtStatus.textContent = message;
-    }
-
-    function legacySetExternalDebtPaymentStatus(message, options = {}) {
-      if (!externalDebtPaymentStatus) {
-        return;
-      }
-      externalDebtPaymentStatus.className = options.error ? 'status error' : 'status';
-      externalDebtPaymentStatus.textContent = message;
-    }
-
-    function legacyOpenExternalDebtPaymentModalPanel(debtId) {
-      resetExternalDebtPaymentEntryEditing();
-      payingExternalDebtId = debtId;
-      const debt = state.externalDebts.find(item => String(item.id) === String(debtId));
-      const originalAmount = getExternalDebtOriginalAmount(debt);
-      const paidAmount = getExternalDebtPaidAmount(debt);
-      const balanceDue = getExternalDebtBalanceDue(debt);
-      const status = getExternalDebtStatus(debt);
-      const paymentHistory = getNormalizedRecordPaymentHistory(debt, originalAmount);
-      const isViewOnly = balanceDue <= 0.0001 && paymentHistory.length === 0;
-      externalDebtPaymentForm.reset();
-      externalDebtPaymentDateInput.value = getTodayInputValue();
-      externalDebtPaymentAmountInput.value = balanceDue > 0 ? balanceDue.toFixed(2) : originalAmount.toFixed(2);
-      externalDebtPaymentAccountInput.value = 'efectivo';
-      externalDebtPaymentModalTitle.textContent = isViewOnly ? 'Estado de cuenta' : 'Registrar abono';
-      submitExternalDebtPaymentButton.textContent = 'Registrar abono';
-      submitExternalDebtPaymentButton.style.display = isViewOnly ? 'none' : 'inline-flex';
-      [externalDebtPaymentAccountInput, externalDebtPaymentDateInput, externalDebtPaymentAmountInput, externalDebtPaymentReferenceInput, externalDebtPaymentNoteInput].forEach(input => {
-        input.disabled = isViewOnly;
-      });
-      externalDebtPaymentSummary.textContent = debt
-        ? `${debt.type === 'por-cobrar' ? 'Por cobrar a' : 'Por pagar a'} ${debt.tercero || '-'} · total ${formatCurrency(originalAmount)} · abonado ${formatCurrency(paidAmount)} · saldo ${formatCurrency(balanceDue)} · estado ${status.label}.`
-        : 'Consulta el estado de cuenta o registra un abono.';
-      renderAccountStatementTable(externalDebtPaymentHistory, debt, originalAmount, 'Aún no hay abonos registrados para esta deuda externa.', {
-        renderActions: entry => `
-          <div class="purchase-row-actions">
-            <button type="button" class="secondary-btn action-icon-btn" data-external-debt-payment-entry-edit="${escapeHtml(entry.id)}" title="Editar abono">✎</button>
-            <button type="button" class="secondary-btn action-icon-btn" data-external-debt-payment-entry-print="${escapeHtml(entry.id)}" title="Imprimir recibo">🧾</button>
-          </div>
-        `
-      });
-      externalDebtPaymentHistory.querySelectorAll('[data-external-debt-payment-entry-edit]').forEach(button => {
-        button.addEventListener('click', () => {
-          const paymentEntry = paymentHistory.find(entry => String(entry.id) === String(button.dataset.externalDebtPaymentEntryEdit));
-          if (!paymentEntry) {
-            return;
-          }
-          startEditExternalDebtPaymentEntry(paymentEntry);
-        });
-      });
-      externalDebtPaymentHistory.querySelectorAll('[data-external-debt-payment-entry-print]').forEach(button => {
-        button.addEventListener('click', () => {
-          const paymentEntry = paymentHistory.find(entry => String(entry.id) === String(button.dataset.externalDebtPaymentEntryPrint));
-          if (!paymentEntry) {
-            return;
-          }
-          printExternalDebtReceipt(debt, paymentEntry);
-        });
-      });
-      if (balanceDue <= 0.0001 && paymentHistory.length === 1) {
-        startEditExternalDebtPaymentEntry(paymentHistory[0]);
-      }
-      setExternalDebtPaymentStatus(isViewOnly ? 'La deuda ya está saldada. Aquí puedes consultar su estado de cuenta.' : 'Confirma el monto, la cuenta y la fecha del abono.');
-      externalDebtPaymentModal.classList.remove('field-hidden');
-      externalDebtPaymentModal.setAttribute('aria-hidden', 'false');
-      document.body.classList.add('modal-open');
-    }
-
-    function legacyCloseExternalDebtPaymentModalPanel() {
-      resetExternalDebtPaymentEntryEditing();
-      payingExternalDebtId = null;
-      externalDebtPaymentModalTitle.textContent = 'Registrar abono';
-      submitExternalDebtPaymentButton.textContent = 'Registrar abono';
-      submitExternalDebtPaymentButton.style.display = 'inline-flex';
-      [externalDebtPaymentAccountInput, externalDebtPaymentDateInput, externalDebtPaymentAmountInput, externalDebtPaymentReferenceInput, externalDebtPaymentNoteInput].forEach(input => {
-        input.disabled = false;
-      });
-      externalDebtPaymentSummary.textContent = 'Aplica un abono por efectivo o bancos y consulta el estado de cuenta.';
-      externalDebtPaymentHistory.innerHTML = '';
-      externalDebtPaymentModal.classList.add('field-hidden');
-      externalDebtPaymentModal.setAttribute('aria-hidden', 'true');
-      document.body.classList.remove('modal-open');
-    }
-
-    function renderExternalDebtTable(container, debts, emptyMessage) {
-      if (!container) {
-        return;
-      }
-      if (!debts.length) {
-        container.innerHTML = `<p class="history-empty">${escapeHtml(emptyMessage)}</p>`;
-        return;
-      }
-
-      container.innerHTML = `
-        <table class="history-table">
-          <thead>
-            <tr>
-              <th>Fecha</th>
-              <th>Tercero</th>
-              <th>Concepto</th>
-              <th>Vencimiento</th>
-              <th>Estado</th>
-              <th>Monto</th>
-              <th>Abonado</th>
-              <th>Saldo</th>
-              <th>Referencia</th>
-              <th>Acción</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${debts.map(debt => {
-              const status = getExternalDebtStatus(debt);
-              const lastPayment = getLastRecordPayment(debt, getExternalDebtOriginalAmount(debt));
-              const actionLabel = getExternalDebtBalanceDue(debt) > 0.0001 ? 'Registrar abono' : 'Estado de cuenta';
-              return `
-                <tr>
-                  <td>${formatDate(debt.fecha)}</td>
-                  <td>${escapeHtml(debt.tercero || '')}</td>
-                  <td>${escapeHtml(debt.concepto || '')}</td>
-                  <td>${debt.dueDate ? formatDate(debt.dueDate) : 'Sin fecha'}</td>
-                  <td><span class="status-chip ${status.key}">${escapeHtml(status.label)}</span></td>
-                  <td>${formatCurrency(getExternalDebtOriginalAmount(debt))}</td>
-                  <td>${formatCurrency(getExternalDebtPaidAmount(debt))}</td>
-                  <td>${formatCurrency(getExternalDebtBalanceDue(debt))}</td>
-                  <td>${buildReceiptReferenceMarkup(lastPayment?.receiptNumber || lastPayment?.paymentReference, 'external-debt-receipt', debt.id)}</td>
-                  <td>
-                    <div class="purchase-row-actions">
-                      <button type="button" class="secondary-btn action-icon-btn" data-external-debt-edit="${escapeHtml(String(debt.id || ''))}" title="Editar registro">✎</button>
-                      <button type="button" class="secondary-btn action-icon-btn payables-apply-btn" data-external-debt-pay="${escapeHtml(String(debt.id || ''))}" title="${escapeHtml(actionLabel)}">${getActionIcon(actionLabel)}</button>
-                    </div>
-                  </td>
-                </tr>
-              `;
-            }).join('')}
-          </tbody>
-        </table>
-      `;
-
-      container.querySelectorAll('[data-external-debt-receipt]').forEach(button => {
-        button.addEventListener('click', () => {
-          const debt = state.externalDebts.find(item => String(item.id) === String(button.dataset.externalDebtReceipt));
-          if (!debt) {
-            return;
-          }
-          const lastPayment = getLastRecordPayment(debt, getExternalDebtOriginalAmount(debt));
-          if (!lastPayment) {
-            return;
-          }
-          printExternalDebtReceipt(debt, lastPayment);
-        });
-      });
-
-      container.querySelectorAll('[data-external-debt-edit]').forEach(button => {
-        button.addEventListener('click', () => startEditExternalDebt(button.dataset.externalDebtEdit));
-      });
-
-      container.querySelectorAll('[data-external-debt-pay]').forEach(button => {
-        button.addEventListener('click', () => openExternalDebtPaymentModalPanel(button.dataset.externalDebtPay));
-      });
-    }
-
-    function renderExternalDebtsPanel() {
-      const debts = Array.isArray(state.externalDebts) ? state.externalDebts.slice() : [];
-      const payables = debts.filter(debt => String(debt.type || '').trim().toLowerCase() !== 'por-cobrar');
-      const receivables = debts.filter(debt => String(debt.type || '').trim().toLowerCase() === 'por-cobrar');
-      if (externalPayablesBalance) {
-        externalPayablesBalance.textContent = formatCurrency(payables.reduce((sum, debt) => sum + getExternalDebtBalanceDue(debt), 0));
-      }
-      if (externalReceivablesBalance) {
-        externalReceivablesBalance.textContent = formatCurrency(receivables.reduce((sum, debt) => sum + getExternalDebtBalanceDue(debt), 0));
-      }
-      if (externalDebtsOverdue) {
-        externalDebtsOverdue.textContent = String(debts.filter(debt => getExternalDebtStatus(debt).key === 'overdue').length);
-      }
-      renderExternalDebtTable(externalPayablesRecords, payables, 'No hay deudas externas por pagar registradas.');
-      renderExternalDebtTable(externalReceivablesRecords, receivables, 'No hay deudas externas por cobrar registradas.');
     }
 
     function getPaymentMethodLabel(method) {
@@ -6614,10 +5627,6 @@
       }
     }
 
-    function legacyIsPendingCardPayment(payment) {
-      return String(payment?.paymentMethod || '') === 'tarjeta-credito' && !payment?.reimbursedAt;
-    }
-
     function getPaymentStatusLabel(payment) {
       const status = String(payment?.status || '').trim().toLowerCase();
       if (status === 'reembolsado') return 'Reembolsado';
@@ -6625,380 +5634,11 @@
       return 'Registrado';
     }
 
-    function getPaymentStatusClass(payment) {
-      const status = String(payment?.status || '').trim().toLowerCase();
-      if (status === 'reembolsado') return 'success';
-      if (status === 'pendiente-reembolso') return 'pending';
-      return 'success';
-    }
-
-    function legacyUpdatePaymentMethodSection() {
-      if (!paymentMethodInput) {
-        return;
-      }
-      const method = String(paymentMethodInput.value || '').trim().toLowerCase();
-      const requiresReference = method === 'transferencia';
-      paymentReferenceField.classList.toggle('field-hidden', !requiresReference);
-      if (!requiresReference) {
-        paymentReferenceInput.value = '';
-      }
-      if (paymentMethodSummary) {
-        paymentMethodSummary.textContent = method === 'tarjeta-credito'
-          ? 'Los pagos con tarjeta quedan pendientes hasta registrar el reembolso por transferencia.'
-          : method === 'transferencia'
-            ? 'Las salidas por transferencia requieren su referencia bancaria.'
-            : 'Las salidas en efectivo se registran como pago inmediato y generan un número automático de recibo.';
-      }
-    }
-
-    function legacyRenderPaymentCategoryOptions() {
-      const categoryOptions = state.paymentCategories.slice().sort((left, right) => String(left.nombre || '').localeCompare(String(right.nombre || ''), 'es', { sensitivity: 'base' }));
-      if (paymentCategoryInput) {
-        const currentValue = paymentCategoryInput.value;
-        paymentCategoryInput.innerHTML = categoryOptions.length
-          ? `<option value="">Selecciona una clasificación</option>${categoryOptions.map(category => `<option value="${escapeHtml(String(category.id))}">${escapeHtml(category.nombre)}</option>`).join('')}`
-          : '<option value="">Crea primero una clasificación</option>';
-        paymentCategoryInput.value = categoryOptions.some(category => String(category.id) === String(currentValue)) ? currentValue : '';
-      }
-
-      if (paymentFilterCategoryInput) {
-        const currentFilter = paymentFilterCategoryInput.value;
-        paymentFilterCategoryInput.innerHTML = `<option value="all">Todas</option>${categoryOptions.map(category => `<option value="${escapeHtml(String(category.id))}">${escapeHtml(category.nombre)}</option>`).join('')}`;
-        paymentFilterCategoryInput.value = categoryOptions.some(category => String(category.id) === String(currentFilter)) ? currentFilter : 'all';
-      }
-
-      if (externalDebtCategoryInput) {
-        const currentValue = externalDebtCategoryInput.value;
-        externalDebtCategoryInput.innerHTML = categoryOptions.length
-          ? `<option value="">Selecciona una clasificaciÃ³n</option>${categoryOptions.map(category => `<option value="${escapeHtml(String(category.id))}">${escapeHtml(category.nombre)}</option>`).join('')}`
-          : '<option value="">Crea primero una clasificaciÃ³n en Pagos</option>';
-        externalDebtCategoryInput.value = resolvePaymentCategoryValue(currentValue);
-      }
-    }
-
-    function legacyRenderPaymentInfo() {
-      if (!paymentInfo) {
-        return;
-      }
-      const totalPayments = state.payments.length;
-      const immediateOutflow = state.payments.reduce((sum, payment) => {
-        if (String(payment.paymentMethod || '') === 'tarjeta-credito' && !payment.reimbursedAt) {
-          return sum;
-        }
-        return sum + Number(payment.monto || 0);
-      }, 0);
-      const pendingReimbursements = state.payments.reduce((sum, payment) => sum + (isPendingCardPayment(payment) ? Number(payment.monto || 0) : 0), 0);
-      paymentInfo.textContent = totalPayments
-        ? `${totalPayments} pago(s) registrados · salida efectiva ${formatCurrency(immediateOutflow)} · pendiente por tarjeta ${formatCurrency(pendingReimbursements)}.`
-        : 'Aún no hay pagos registrados.';
-    }
-
-    function getFilteredPayments() {
-      const descriptionFilter = String(paymentFilterDescriptionInput?.value || '').trim().toLowerCase();
-      const categoryFilter = String(paymentFilterCategoryInput?.value || 'all');
-      const methodFilter = String(paymentFilterMethodInput?.value || 'all');
-      const statusFilter = String(paymentFilterStatusInput?.value || 'all');
-      return state.payments.filter(payment => {
-        const matchesDescription = descriptionFilter
-          ? `${String(payment.descripcion || '')} ${String(payment.beneficiario || '')} ${String(payment.observacion || '')}`.toLowerCase().includes(descriptionFilter)
-          : true;
-        const matchesCategory = categoryFilter === 'all' ? true : String(payment.categoriaId || '') === categoryFilter;
-        const matchesMethod = methodFilter === 'all' ? true : String(payment.paymentMethod || '') === methodFilter;
-        const normalizedStatus = String(payment.status || '').trim().toLowerCase() || 'registrado';
-        const matchesStatus = statusFilter === 'all' ? true : normalizedStatus === statusFilter;
-        return matchesDescription && matchesCategory && matchesMethod && matchesStatus;
-      });
-    }
-
-    function legacyRenderPaymentRegistro() {
-      if (!paymentRecords) {
-        return;
-      }
-      const filteredPayments = getFilteredPayments();
-      if (!filteredPayments.length) {
-        paymentRecords.innerHTML = '<p class="history-empty">No hay pagos registrados según los filtros actuales.</p>';
-        return;
-      }
-
-      paymentRecords.innerHTML = `
-        <h4>Historial de pagos</h4>
-        <table class="history-table">
-          <thead>
-            <tr>
-              <th>Fecha</th>
-              <th>Descripción</th>
-              <th>Beneficiario</th>
-              <th>Clasificación</th>
-              <th>Método</th>
-              <th>Estado</th>
-              <th>Monto</th>
-              <th>Referencia</th>
-              <th>Acción</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${filteredPayments.map(payment => `
-              <tr>
-                <td>${formatDate(payment.fecha)}</td>
-                <td>
-                  <strong>${escapeHtml(payment.descripcion || '')}</strong>
-                  ${payment.observacion ? `<div class="field-help">${escapeHtml(payment.observacion)}</div>` : ''}
-                </td>
-                <td>${escapeHtml(payment.beneficiario || 'N/A')}</td>
-                <td>${escapeHtml(getPaymentCategoryName(payment))}</td>
-                <td>${escapeHtml(getPaymentMethodLabel(payment.paymentMethod))}</td>
-                <td><span class="status-chip ${getPaymentStatusClass(payment)}">${escapeHtml(getPaymentStatusLabel(payment))}</span></td>
-                <td>${formatCurrency(payment.monto)}</td>
-                <td>${(payment.receiptNumber || payment.reimbursementReference || payment.referencia)
-                  ? buildPaymentEntryReceiptMarkup({
-                    receiptNumber: payment.receiptNumber,
-                    paymentReference: payment.reimbursementReference || payment.referencia
-                  }, 'payment-receipt', payment.id)
-                  : 'N/A'}</td>
-                <td><button type="button" class="secondary-btn action-icon-btn" data-payment-edit="${escapeHtml(String(payment.id || ''))}" title="Editar pago">✎</button></td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
-      `;
-
-      paymentRecords.querySelectorAll('[data-payment-receipt]').forEach(button => {
-        button.addEventListener('click', () => {
-          const payment = state.payments.find(entry => String(entry.id) === String(button.dataset.paymentReceipt));
-          if (!payment) {
-            return;
-          }
-          setLastRegisteredPaymentForPrint(payment);
-          printPaymentReceipt(payment);
-        });
-      });
-
-      paymentRecords.querySelectorAll('[data-payment-edit]').forEach(button => {
-        button.addEventListener('click', () => startEditPayment(button.dataset.paymentEdit));
-      });
-
-      syncDynamicTableExport(paymentRecords, {
-        title: 'Historial de pagos',
-        fileBase: 'historial-pagos',
-        sheetName: 'Historial Pagos'
-      });
-    }
-
-    function legacyRenderPendingPayments() {
-      if (!paymentPendingRecords) {
-        return;
-      }
-      const pendingPayments = state.payments.filter(isPendingCardPayment);
-      const pendingIdSet = new Set(pendingPayments.map(payment => String(payment.id)));
-      selectedPendingPaymentIds = selectedPendingPaymentIds.filter(id => pendingIdSet.has(String(id)));
-      if (!pendingPayments.length) {
-        if (openPaymentReimbursementBatchButton) {
-          openPaymentReimbursementBatchButton.disabled = true;
-          openPaymentReimbursementBatchButton.textContent = 'Registrar transferencia seleccionada';
-        }
-        paymentPendingRecords.innerHTML = '<p class="history-empty">No hay pagos con tarjeta pendientes de reembolso.</p>';
-        return;
-      }
-
-      const selectedCount = selectedPendingPaymentIds.length;
-      const selectedTotal = pendingPayments.reduce((sum, payment) => selectedPendingPaymentIds.includes(String(payment.id)) ? sum + Number(payment.monto || 0) : sum, 0);
-      if (openPaymentReimbursementBatchButton) {
-        openPaymentReimbursementBatchButton.disabled = selectedCount === 0;
-        openPaymentReimbursementBatchButton.textContent = selectedCount
-          ? `Registrar transferencia (${selectedCount}) · ${formatCurrency(selectedTotal)}`
-          : 'Registrar transferencia seleccionada';
-      }
-
-      paymentPendingRecords.innerHTML = `
-        <h4>Pendientes de reembolso</h4>
-        <table class="history-table">
-          <thead>
-            <tr>
-              <th>
-                <input type="checkbox" id="payment-pending-select-all" ${selectedCount === pendingPayments.length ? 'checked' : ''} aria-label="Seleccionar todos los pagos pendientes" />
-              </th>
-              <th>Fecha</th>
-              <th>Descripción</th>
-              <th>Beneficiario</th>
-              <th>Clasificación</th>
-              <th>Monto</th>
-              <th>Referencia tarjeta</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${pendingPayments.map(payment => `
-              <tr>
-                <td><input type="checkbox" data-payment-pending-select="${escapeHtml(String(payment.id))}" ${selectedPendingPaymentIds.includes(String(payment.id)) ? 'checked' : ''} aria-label="Seleccionar pago ${escapeHtml(payment.descripcion || '')}" /></td>
-                <td>${formatDate(payment.fecha)}</td>
-                <td>
-                  <strong>${escapeHtml(payment.descripcion || '')}</strong>
-                </td>
-                <td>${escapeHtml(payment.beneficiario || 'N/A')}</td>
-                <td>${escapeHtml(getPaymentCategoryName(payment))}</td>
-                <td>${formatCurrency(payment.monto)}</td>
-                <td>${escapeHtml(payment.referencia || 'N/A')}</td>
-              </tr>
-            `).join('')}
-          </tbody>
-        </table>
-      `;
-
-      syncDynamicTableExport(paymentPendingRecords, {
-        title: 'Pagos pendientes de reembolso',
-        fileBase: 'pagos-pendientes-reembolso',
-        sheetName: 'Pagos Pendientes'
-      });
-
-      const selectAllCheckbox = paymentPendingRecords.querySelector('#payment-pending-select-all');
-      if (selectAllCheckbox) {
-        selectAllCheckbox.addEventListener('change', event => {
-          selectedPendingPaymentIds = event.target.checked ? pendingPayments.map(payment => String(payment.id)) : [];
-          renderPendingPayments();
-        });
-      }
-
-      paymentPendingRecords.querySelectorAll('[data-payment-pending-select]').forEach(checkbox => {
-        checkbox.addEventListener('change', event => {
-          const paymentId = String(event.target.dataset.paymentPendingSelect || '');
-          if (!paymentId) {
-            return;
-          }
-          if (event.target.checked) {
-            if (!selectedPendingPaymentIds.includes(paymentId)) {
-              selectedPendingPaymentIds.push(paymentId);
-            }
-          } else {
-            selectedPendingPaymentIds = selectedPendingPaymentIds.filter(id => id !== paymentId);
-          }
-          renderPendingPayments();
-        });
-      });
-    }
-
-    function legacyResetPaymentCategoryForm() {
-      editingPaymentCategoryId = null;
-      if (paymentCategoryForm) {
-        paymentCategoryForm.reset();
-      }
-      if (paymentCategorySubmitButton) {
-        paymentCategorySubmitButton.textContent = 'Guardar clasificación';
-      }
-      if (cancelPaymentCategoryEditButton) {
-        cancelPaymentCategoryEditButton.style.display = 'none';
-      }
-    }
-
-    function legacyRenderPaymentCategoryList() {
-      if (!paymentCategoryList) {
-        return;
-      }
-      const categories = state.paymentCategories.slice().sort((left, right) => String(left.nombre || '').localeCompare(String(right.nombre || ''), 'es', { sensitivity: 'base' }));
-      if (!categories.length) {
-        paymentCategoryList.innerHTML = '<p class="history-empty">Aún no hay clasificaciones para pagos.</p>';
-        return;
-      }
-
-      paymentCategoryList.innerHTML = `
-        <h4>Clasificaciones disponibles</h4>
-        <table class="history-table">
-          <thead>
-            <tr>
-              <th>Nombre</th>
-              <th>Descripción</th>
-              <th>Usos</th>
-              <th>Acciones</th>
-            </tr>
-          </thead>
-          <tbody>
-            ${categories.map(category => {
-              const usageCount = state.payments.filter(payment => String(payment.categoriaId || '') === String(category.id)).length;
-              return `
-                <tr>
-                  <td>${escapeHtml(category.nombre || '')}</td>
-                  <td>${escapeHtml(category.descripcion || 'Sin descripción')}</td>
-                  <td>${usageCount}</td>
-                  <td>
-                    <div class="purchase-row-actions">
-                      <button type="button" class="secondary-btn action-icon-btn" data-payment-category-edit="${escapeHtml(String(category.id))}" title="Editar clasificación">✎</button>
-                      <button type="button" class="delete-product action-icon-btn" data-payment-category-delete="${escapeHtml(String(category.id))}" title="Eliminar clasificación">🗑</button>
-                    </div>
-                  </td>
-                </tr>
-              `;
-            }).join('')}
-          </tbody>
-        </table>
-      `;
-
-      syncDynamicTableExport(paymentCategoryList, {
-        title: 'Clasificaciones de pagos',
-        fileBase: 'clasificaciones-pagos',
-        sheetName: 'Clasificaciones Pagos'
-      });
-
-      paymentCategoryList.querySelectorAll('[data-payment-category-edit]').forEach(button => {
-        button.addEventListener('click', () => {
-          const category = getPaymentCategoryById(button.dataset.paymentCategoryEdit);
-          if (!category) {
-            return;
-          }
-          editingPaymentCategoryId = String(category.id);
-          paymentCategoryNameInput.value = category.nombre || '';
-          paymentCategoryDescriptionInput.value = category.descripcion || '';
-          paymentCategorySubmitButton.textContent = 'Actualizar clasificación';
-          cancelPaymentCategoryEditButton.style.display = 'inline-flex';
-          paymentCategoryStatus.textContent = `Editando clasificación: ${category.nombre}.`;
-        });
-      });
-
-      paymentCategoryList.querySelectorAll('[data-payment-category-delete]').forEach(button => {
-        button.addEventListener('click', async () => {
-          try {
-            const response = await fetch(buildApiUrl(`/pagos-categorias/${encodeURIComponent(button.dataset.paymentCategoryDelete)}`), {
-              method: 'DELETE',
-              headers: { 'Content-Type': 'application/json' }
-            });
-            if (!response.ok) {
-              throw new Error(await buildApiError(response, 'No se pudo eliminar la clasificación.'));
-            }
-            await fetchPaymentCategories();
-            paymentCategoryStatus.textContent = 'Clasificación eliminada correctamente.';
-          } catch (error) {
-            console.error(error);
-            paymentCategoryStatus.textContent = error.message;
-          }
-        });
-      });
-    }
-
-    function legacyOpenPaymentReimbursementModalPanel() {
-      const selectedPayments = state.payments.filter(payment => selectedPendingPaymentIds.includes(String(payment.id)) && isPendingCardPayment(payment));
-      if (!selectedPayments.length) {
-        paymentStatus.className = 'status error';
-        paymentStatus.textContent = 'Selecciona al menos un pago pendiente antes de registrar la transferencia.';
-        return;
-      }
-      paymentReimbursementForm.reset();
-      paymentReimbursementDateInput.value = getTodayInputValue();
-      const total = selectedPayments.reduce((sum, payment) => sum + Number(payment.monto || 0), 0);
-      paymentReimbursementSelectionSummary.textContent = `${selectedPayments.length} pago(s) seleccionados · total ${formatCurrency(total)}. Esta transferencia se aplicará a todos.`;
-      paymentReimbursementStatus.textContent = 'Confirma la transferencia que cerró los pagos seleccionados.';
-      paymentReimbursementModal.classList.remove('field-hidden');
-      paymentReimbursementModal.setAttribute('aria-hidden', 'false');
-      document.body.classList.add('modal-open');
-    }
-
-    function legacyClosePaymentReimbursementModalPanel() {
-      paymentReimbursementForm.reset();
-      paymentReimbursementSelectionSummary.textContent = 'Selecciona uno o varios pagos pendientes para registrar una sola transferencia.';
-      paymentReimbursementModal.classList.add('field-hidden');
-      paymentReimbursementModal.setAttribute('aria-hidden', 'true');
-      document.body.classList.remove('modal-open');
-    }
-
     async function fetchPaymentCategories() {
+      const fullAccess = canAccessSubroute('pagos', 'catalog');
+      if (!fullAccess && !canAccessSubroute('pagos', 'new')) return;
       try {
-        const response = await fetch(buildApiUrl('/pagos-categorias'), { cache: 'no-cache' });
+        const response = await fetch(buildApiUrl(fullAccess ? '/pagos-categorias' : '/pagos/opciones'), { cache: 'no-cache' });
         if (!response.ok) {
           throw new Error('No se pudieron cargar las clasificaciones de pagos.');
         }
@@ -7014,8 +5654,10 @@
     }
 
     async function fetchPayments() {
+      const fullAccess = canAccessSubroute('pagos', 'registro');
+      if (!fullAccess && !canAccessSubroute('pagos', 'pending')) return;
       try {
-        const response = await fetch(buildApiUrl('/pagos'), { cache: 'no-cache' });
+        const response = await fetch(buildApiUrl(fullAccess ? '/pagos' : '/pagos/pendientes'), { cache: 'no-cache' });
         if (!response.ok) {
           throw new Error('No se pudieron cargar los pagos.');
         }
@@ -7083,8 +5725,10 @@
     }
 
     async function fetchVentas() {
+      const fullAccess = canAccessSubroute('ventas', 'registro');
+      if (!fullAccess && !canAccessSubroute('ventas', 'receivables')) return;
       try {
-        const response = await fetch(buildApiUrl('/ventas'), { cache: 'no-cache' });
+        const response = await fetch(buildApiUrl(fullAccess ? '/ventas' : '/ventas/por-cobrar'), { cache: 'no-cache' });
         if (!response.ok) throw new Error('No se pudieron cargar las ventas.');
         state.sales = await response.json();
         updateNextSaleDocumentNumber();
@@ -7099,8 +5743,10 @@
     }
 
     async function fetchCompras() {
+      const fullAccess = canAccessSubroute('compras', 'registro');
+      if (!fullAccess && !canAccessSubroute('compras', 'payables')) return;
       try {
-        const response = await fetch(buildApiUrl('/compras'), { cache: 'no-cache' });
+        const response = await fetch(buildApiUrl(fullAccess ? '/compras' : '/compras/por-pagar'), { cache: 'no-cache' });
         if (!response.ok) throw new Error('No se pudieron cargar las compras.');
         state.purchases = await response.json();
       } catch (error) {
@@ -7310,9 +5956,8 @@
 
     function consumeInventoryLayersPeps(layers, quantity, explicitTotalCost = null) {
       let remaining = Number(quantity || 0);
-      const requestedQuantity = Number(quantity || 0);
       let totalCost = 0;
-      const hasExplicitCost = explicitTotalCost !== null && explicitTotalCost !== undefined && !Number.isNaN(Number(explicitTotalCost));
+      const hasExplicitCost = explicitTotalCost !== null && explicitTotalCost !== undefined && Number.isFinite(Number(explicitTotalCost));
       const targetTotalCost = hasExplicitCost ? Math.max(Number(explicitTotalCost), 0) : null;
 
       while (remaining > 0 && layers.length) {
@@ -7321,9 +5966,11 @@
         const currentValue = Number(currentLayer.value || 0);
         const consumable = Math.min(currentQuantity, remaining);
         const costShare = hasExplicitCost
-          ? targetTotalCost * (consumable / Math.max(requestedQuantity, 1))
+          ? Math.max(targetTotalCost - totalCost, 0) * (consumable / remaining)
           : (currentQuantity > 0 ? currentValue * (consumable / currentQuantity) : 0);
-        const appliedCost = Math.min(Math.max(costShare, 0), currentValue);
+        // A depleted layer must take its entire remaining value with it.
+        const appliedCost = currentQuantity - consumable <= 0.0000001
+          ? currentValue : Math.min(Math.max(costShare, 0), currentValue);
 
         totalCost += appliedCost;
         currentLayer.quantity = Math.max(currentQuantity - consumable, 0);
@@ -7347,7 +5994,7 @@
       if (!movement?.date) {
         return true;
       }
-      const movementDate = new Date(movement.date);
+      const movementDate = businessDate(movement.date);
       if (Number.isNaN(movementDate.getTime())) {
         return false;
       }
@@ -7494,47 +6141,80 @@
       ].join('');
     }
 
-    function buildProductionIngredientOptions(selectedId = '', targetProductId = '') {
+    function getSelectedProductionIngredientIds() {
+      return new Set(Array.from(productionIngredients?.querySelectorAll('.production-ingredient-product-id') || [])
+        .map(input => String(input.value || '').trim())
+        .filter(Boolean));
+    }
+
+    function buildProductionIngredientOptions(selectedId = '', targetProductId = '', excludedIds = new Set()) {
       if (!state.productos.length) {
         return '<option value="">No hay productos disponibles</option>';
       }
 
+      const normalizedSelectedId = String(selectedId || '');
       return [
         '<option value="">Seleccionar ingrediente</option>',
         ...state.productos
           .filter(producto => String(producto.id || '') !== String(targetProductId || ''))
+          .filter(producto => !excludedIds.has(String(producto.id || '')) || String(producto.id || '') === normalizedSelectedId)
           .slice()
           .sort((left, right) => String(left.nombre || '').localeCompare(String(right.nombre || ''), 'es', { sensitivity: 'base' }))
           .map(producto => `<option value="${escapeHtml(producto.id)}" ${String(producto.id) === String(selectedId) ? 'selected' : ''}>${escapeHtml(producto.nombre)} - stock ${escapeHtml(formatInventoryQuantity(producto.stock || 0))}</option>`)
       ].join('');
     }
 
+    function refreshProductionIngredientPicker() {
+      const picker = document.getElementById('production-ingredient-picker');
+      if (!picker) {
+        return;
+      }
+      const currentValue = String(picker.value || '');
+      picker.innerHTML = buildProductionIngredientOptions(currentValue, productionTargetProductInput?.value || '', getSelectedProductionIngredientIds());
+      if (currentValue && !picker.value) {
+        picker.value = '';
+      }
+      initializeSearchableProductPickers(picker.closest('.production-ingredient-picker-bar') || document);
+      syncSearchablePickerTrigger(picker);
+    }
+
     function addProductionIngredientRow(ingredient = {}) {
       if (!productionIngredients) {
+        return;
+      }
+      const productId = String(ingredient.productId || '').trim();
+      const product = findProductById(productId);
+      if (!productId || !product) {
+        return;
+      }
+      if (getSelectedProductionIngredientIds().has(productId)) {
+        setProductionStatus(`${product.nombre} ya esta agregado a la produccion.`, { error: true });
         return;
       }
 
       const row = document.createElement('div');
       row.className = 'purchase-row production-ingredient-row';
       row.innerHTML = `
-        <div class="field">
-          <select class="production-ingredient-product" required>
-            ${buildProductionIngredientOptions(ingredient.productId || '', productionTargetProductInput?.value || '')}
-          </select>
+        <div class="production-ingredient-name">
+          <input type="hidden" class="production-ingredient-product-id" value="${escapeHtml(product.id)}" />
+          <strong>${escapeHtml(product.nombre)}</strong>
+          <span>Stock ${escapeHtml(formatInventoryQuantity(product.stock || 0))}</span>
         </div>
         <div class="field">
           <input type="number" class="production-ingredient-quantity" min="0.01" step="0.01" placeholder="Cantidad" value="${ingredient.quantity !== undefined ? escapeHtml(Number(ingredient.quantity)) : ''}" required />
         </div>
         <div class="field">
-          <button type="button" class="delete-product action-icon-btn remove-production-ingredient" title="Eliminar ingrediente" aria-label="Eliminar ingrediente">🗑</button>
+          <button type="button" class="delete-product action-icon-btn remove-production-ingredient" title="Eliminar ingrediente" aria-label="Eliminar ingrediente"><span class="action-glyph action-glyph-delete" aria-hidden="true"></span></button>
         </div>
       `;
 
       row.querySelector('.remove-production-ingredient')?.addEventListener('click', () => {
         row.remove();
+        refreshProductionIngredientPicker();
       });
 
       productionIngredients.appendChild(row);
+      refreshProductionIngredientPicker();
     }
 
     function parseProductionFormIngredients() {
@@ -7545,7 +6225,7 @@
 
       const ingredients = [];
       for (const row of rows) {
-        const productId = String(row.querySelector('.production-ingredient-product')?.value || '').trim();
+        const productId = String(row.querySelector('.production-ingredient-product-id')?.value || row.querySelector('.production-ingredient-product')?.value || '').trim();
         const quantity = Number(row.querySelector('.production-ingredient-quantity')?.value || 0);
         const product = findProductById(productId);
 
@@ -7589,12 +6269,13 @@
       }
       if (productionTargetProductInput) {
         productionTargetProductInput.innerHTML = buildProductionTargetOptions();
+        syncSearchablePickerTrigger(productionTargetProductInput);
       }
       if (productionIngredients) {
         productionIngredients.innerHTML = '';
-        addProductionIngredientRow();
       }
-      setProductionStatus('Registra produccion libre, con ingredientes reales, para descontar materia prima y crear stock del producto final.');
+      refreshProductionIngredientPicker();
+      setProductionStatus('Listo para registrar produccion.');
       updateProductionSubmitState();
     }
 
@@ -7608,14 +6289,16 @@
       editingProductionId = String(production.id);
       productionTargetProductInput.innerHTML = buildProductionTargetOptions(production.targetProductId || '');
       productionTargetProductInput.value = String(production.targetProductId || '');
+      syncSearchablePickerTrigger(productionTargetProductInput);
       productionDateInput.value = getDateInputValue(production.fecha || production.createdAt, getTodayInputValue());
       productionQuantityInput.value = Number(production.producedQuantity || 0);
       productionWasteInput.value = Number(production.wasteQuantity || 0);
       productionNoteInput.value = String(production.note || '');
       productionIngredients.innerHTML = '';
-      (Array.isArray(production.ingredients) && production.ingredients.length ? production.ingredients : [{}]).forEach(ingredient => {
+      (Array.isArray(production.ingredients) ? production.ingredients : []).forEach(ingredient => {
         addProductionIngredientRow(ingredient);
       });
+      refreshProductionIngredientPicker();
       updateProductionSubmitState();
       setProductionStatus(`Editando produccion ${production.documento || ''}. Puedes actualizar o eliminar cuando quieras.`.trim());
       productionForm?.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -7661,8 +6344,8 @@
       const useDateRange = productionFilterDateModeInput?.value === 'range';
       const searchTerm = String(productionFilterSearchInput?.value || '').trim().toLowerCase();
       const productFilter = String(productionFilterProductInput?.value || 'all');
-      const startDate = useDateRange && productionFilterDateStartInput?.value ? new Date(productionFilterDateStartInput.value) : null;
-      const endDate = useDateRange && productionFilterDateEndInput?.value ? new Date(productionFilterDateEndInput.value) : null;
+      const startDate = useDateRange && productionFilterDateStartInput?.value ? businessDate(productionFilterDateStartInput.value) : null;
+      const endDate = useDateRange && productionFilterDateEndInput?.value ? businessDate(productionFilterDateEndInput.value) : null;
 
       if (startDate && !Number.isNaN(startDate.getTime())) {
         startDate.setHours(0, 0, 0, 0);
@@ -7694,7 +6377,7 @@
             return true;
           }
 
-          const productionDate = new Date(production.fecha || production.createdAt || 0);
+          const productionDate = businessDate(production.fecha || production.createdAt || 0);
           if (Number.isNaN(productionDate.getTime())) {
             return false;
           }
@@ -7702,7 +6385,7 @@
           const matchesEnd = endDate ? productionDate <= endDate : true;
           return matchesStart && matchesEnd;
         })
-        .sort((left, right) => new Date(right.fecha || right.createdAt || 0) - new Date(left.fecha || left.createdAt || 0));
+        .sort((left, right) => businessDate(right.fecha || right.createdAt || 0) - businessDate(left.fecha || left.createdAt || 0));
 
       if (!rows.length) {
         productionRecords.innerHTML = '<p class="history-empty">Aun no hay producciones registradas.</p>';
@@ -7739,8 +6422,8 @@
                 </td>
                 <td>
                   <div class="purchase-row-actions production-record-actions">
-                    <button type="button" class="secondary-btn action-icon-btn" data-production-edit="${escapeHtml(String(production.id || ''))}" title="Editar produccion" aria-label="Editar produccion">✏</button>
-                    <button type="button" class="delete-product action-icon-btn" data-production-delete="${escapeHtml(String(production.id || ''))}" title="Eliminar produccion" aria-label="Eliminar produccion">🗑</button>
+                    <button type="button" class="secondary-btn action-icon-btn" data-production-edit="${escapeHtml(String(production.id || ''))}" title="Editar produccion" aria-label="Editar produccion"><span class="action-glyph action-glyph-edit" aria-hidden="true"></span></button>
+                    <button type="button" class="delete-product action-icon-btn" data-production-delete="${escapeHtml(String(production.id || ''))}" title="Eliminar produccion" aria-label="Eliminar produccion"><span class="action-glyph action-glyph-delete" aria-hidden="true"></span></button>
                   </div>
                 </td>
               </tr>
@@ -7770,21 +6453,12 @@
       if (currentTarget && !productionTargetProductInput.value) {
         productionTargetProductInput.value = currentTarget;
       }
-
-      productionIngredients?.querySelectorAll('.production-ingredient-product').forEach(select => {
-        const currentIngredient = String(select.value || '');
-        select.innerHTML = buildProductionIngredientOptions(currentIngredient, productionTargetProductInput.value || currentTarget);
-        if (currentIngredient && !select.value) {
-          select.value = currentIngredient;
-        }
-      });
+      initializeSearchableProductPickers(productionTargetProductInput.closest('.field') || document);
+      syncSearchablePickerTrigger(productionTargetProductInput);
+      refreshProductionIngredientPicker();
 
       if (!productionDateInput?.value) {
         productionDateInput.value = getTodayInputValue();
-      }
-
-      if (!productionIngredients?.children.length) {
-        addProductionIngredientRow();
       }
 
       if (productionFilterProductInput) {
@@ -7907,7 +6581,7 @@
       const rows = state.inventoryMovements
         .filter(movement => String(movement.tipo || '').trim().toLowerCase() === 'inventario-inicial')
         .slice()
-        .sort((left, right) => new Date(right.fecha || right.createdAt || 0) - new Date(left.fecha || left.createdAt || 0));
+        .sort((left, right) => businessDate(right.fecha || right.createdAt || 0) - businessDate(left.fecha || left.createdAt || 0));
 
       if (!rows.length) {
         inventoryInitialRecords.innerHTML = '<p class="history-empty">Aun no hay inventarios iniciales registrados.</p>';
@@ -7938,8 +6612,8 @@
                 <td>${escapeHtml(formatCurrency(movement.costoUnitario || 0))}</td>
                 <td>${escapeHtml(movement.observacion || '-')}</td>
                 <td>
-                  <button type="button" class="secondary-btn action-icon-btn" data-inventory-initial-edit="${escapeHtml(String(movement.id || ''))}" title="Editar inventario inicial" aria-label="Editar inventario inicial">✎</button>
-                  <button type="button" class="delete-product action-icon-btn" data-inventory-initial-delete="${escapeHtml(String(movement.id || ''))}" title="Eliminar inventario inicial" aria-label="Eliminar inventario inicial">🗑</button>
+                  <button type="button" class="secondary-btn action-icon-btn" data-inventory-initial-edit="${escapeHtml(String(movement.id || ''))}" title="Editar inventario inicial" aria-label="Editar inventario inicial"><span class="action-glyph action-glyph-edit" aria-hidden="true"></span></button>
+                  <button type="button" class="delete-product action-icon-btn" data-inventory-initial-delete="${escapeHtml(String(movement.id || ''))}" title="Eliminar inventario inicial" aria-label="Eliminar inventario inicial"><span class="action-glyph action-glyph-delete" aria-hidden="true"></span></button>
                 </td>
               </tr>
             `).join('')}
@@ -8068,8 +6742,8 @@
                     <td>${renderRecipeDetail(producto)}</td>
                     <td>
                       <div class="action-buttons">
-                        <button type="button" class="secondary-btn action-icon-btn edit-product" data-id="${escapeHtml(producto.id)}" title="Editar producto" aria-label="Editar producto">✎</button>
-                        <button type="button" class="delete-product action-icon-btn" data-id="${escapeHtml(producto.id)}" title="Eliminar producto" aria-label="Eliminar producto" ${locked ? 'disabled' : ''}>🗑</button>
+                        <button type="button" class="secondary-btn action-icon-btn edit-product" data-id="${escapeHtml(producto.id)}" title="Editar producto" aria-label="Editar producto"><span class="action-glyph action-glyph-edit" aria-hidden="true"></span></button>
+                        <button type="button" class="delete-product action-icon-btn" data-id="${escapeHtml(producto.id)}" title="Eliminar producto" aria-label="Eliminar producto" ${locked ? 'disabled' : ''}><span class="action-glyph action-glyph-delete" aria-hidden="true"></span></button>
                       </div>
                     </td>
                   </tr>
@@ -8109,6 +6783,7 @@
       recipeRows.innerHTML = '';
       document.getElementById('name').value = producto.nombre;
       priceInput.value = producto.precio !== undefined ? producto.precio : '';
+      stockMinInput.value = producto.stockMin ?? producto.stockMinimo ?? 0;
       controlModeInput.value = getProductInventoryMode(producto);
       yieldPerPurchaseInput.value = producto.rendimientoPorCompra !== undefined ? Number(producto.rendimientoPorCompra) : '';
       scoopsPerUnitInput.value = producto.pelotasPorUnidad !== undefined ? Number(producto.pelotasPorUnidad) : '';
@@ -8123,6 +6798,7 @@
           addRecipeIngredientRow();
           const lastRow = recipeRows.lastElementChild;
           const ingSelect = lastRow.querySelector('.ingredient-source');
+          if (!ingSelect) return;
           ingSelect.value = ing.id || ing.nombre;
           lastRow.querySelector('.ingredient-amount').value = Number(ing.cantidad);
           updateIngredientUnit({ currentTarget: ingSelect });
@@ -8826,7 +7502,9 @@
 
     async function fetchInventoryMovements() {
       try {
-        const response = await fetch(buildApiUrl('/inventario/movimientos'), { cache: 'no-cache' });
+        const kardex = canAccessSubroute('inventario', 'kardex');
+        if (!kardex && !canAccessSubroute('inventario', 'initial')) return;
+        const response = await fetch(buildApiUrl(kardex ? '/inventario/movimientos' : '/inventario/inicial'), { cache: 'no-cache' });
         if (!response.ok) throw new Error('No se pudieron cargar los movimientos de inventario.');
         const inventoryMovements = await response.json();
         state.inventoryMovements = Array.isArray(inventoryMovements) ? inventoryMovements : [];
@@ -8854,18 +7532,48 @@
           return;
         }
         loadingText.textContent = 'Cargando productos...';
-        const response = await fetch(apiUrl(), { mode: 'cors', cache: 'no-cache' });
-        if (!response.ok) {
-          if (response.status === 401) {
-            clearAuthenticatedState();
-            return;
-          }
-          const message = await response.text();
-          throw new Error(`Error ${response.status}: ${message}`);
+        const canSell = canAccessSubroute('ventas', 'new');
+        const fullCatalog = canAccessModule('ingreso');
+        const useSalesCatalog = canSell && (!fullCatalog || !canAccessSubroute('ventas', 'registro')
+          || !canAccessSubroute('compras', 'registro') || !canAccessSubroute('inventario', 'kardex')
+          || ['flavors', 'toppings', 'sauces'].some(tab => !canAccessSubroute('sabores', tab)));
+        async function readCatalog(url) {
+          const response = await fetch(url, { cache: 'no-cache' });
+          if (!response.ok) throw new Error(await buildApiError(response, 'No se pudo cargar el catalogo.'));
+          return response.json();
         }
-        const productos = await response.json();
+        let catalog = {};
+        if (useSalesCatalog) {
+          catalog = await readCatalog(buildApiUrl('/ventas/catalogo'));
+        } else if (!fullCatalog) {
+          if (canAccessModule('inventario')) catalog = await readCatalog(buildApiUrl('/inventario/catalogo'));
+          else if (canAccessSubroute('compras', 'new')) catalog = await readCatalog(buildApiUrl('/compras/catalogo'));
+        }
+        state.salesCatalog = catalog;
+        const productos = fullCatalog ? await readCatalog(apiUrl()) : catalog.productos;
         state.productos = Array.isArray(productos) ? productos : [];
-        await Promise.all([fetchCompras(), fetchVentas(), fetchPaymentCategories(), fetchPayments(), fetchFundTransfers(), fetchFundSettings(), fetchExternalDebts(), fetchSabores(), fetchToppings(), fetchSauces(), fetchBucketControls(), fetchToppingControls(), fetchSauceControls(), fetchInventoryMovements(), fetchProductions()]);
+        const sources = [
+          ['compras', 'registro', 'purchases', fetchCompras, 'payables'],
+          ['ventas', 'registro', 'sales', fetchVentas, 'receivables'],
+          ['pagos', 'catalog', 'paymentCategories', fetchPaymentCategories, 'new'],
+          ['pagos', 'registro', 'payments', fetchPayments, 'pending'],
+          ['efectivo', 'transfers', 'fundTransfers', fetchFundTransfers],
+          ['efectivo', 'settings', 'fundSettings', fetchFundSettings],
+          ['efectivo', 'external', 'externalDebts', fetchExternalDebts],
+          ['sabores', 'flavors', 'sabores', fetchSabores],
+          ['sabores', 'toppings', 'toppings', fetchToppings],
+          ['sabores', 'sauces', 'sauces', fetchSauces],
+          ['sabores', 'flavors', 'bucketControls', fetchBucketControls],
+          ['sabores', 'toppings', 'toppingControls', fetchToppingControls],
+          ['sabores', 'sauces', 'sauceControls', fetchSauceControls],
+          ['inventario', 'kardex', 'inventoryMovements', fetchInventoryMovements, 'initial'],
+          ['inventario', 'production', 'productions', fetchProductions]
+        ];
+        await Promise.all(sources.map(([moduleName, tab, key, load, alternateTab]) => {
+          if (canAccessSubroute(moduleName, tab) || (alternateTab && canAccessSubroute(moduleName, alternateTab))) return load();
+          state[key] = catalog[key] || (key === 'fundSettings' ? getDefaultFundSettings() : []);
+        }));
+        if (canSell) updateNextSaleDocumentNumber();
         populateSelects();
         renderInventario();
         if (!hasShownBackendReadyToast) {
@@ -8941,7 +7649,9 @@
         recipeRows.querySelectorAll('.recipe-row').forEach(row => {
           const select = row.querySelector('.ingredient-source');
           const flavorSelect = row.querySelector('.ingredient-flavor');
-          const cantidad = Number(row.querySelector('.ingredient-amount').value);
+          const amount = row.querySelector('.ingredient-amount');
+          if (!select || !amount) return;
+          const cantidad = Number(amount.value);
           const id = select.value;
           const nombre = select.selectedOptions[0]?.dataset.name || select.value;
           const linkedTarget = parseLinkedTargetValue(flavorSelect?.value || '');
@@ -9280,7 +7990,7 @@
       const supplierValue = purchaseSupplierInput.value.trim();
       const dateValue = purchaseDateInput.value;
       const lines = Array.from(purchaseLines.querySelectorAll('.purchase-row'));
-      const items = lines.map(parsePurchaseRow).filter(item => item.id && item.cantidad > 0 && !Number.isNaN(item.costo));
+      const items = lines.map(parsePurchaseRow);
 
       if (!documentValue || !supplierValue || !dateValue || !items.length) {
         purchaseStatus.className = 'status error';
@@ -9289,7 +7999,7 @@
         return;
       }
 
-      if (items.some(item => item.cantidad <= 0 || Number.isNaN(item.costo))) {
+      if (items.some((item, index) => !item.id || !validInvoiceAmounts(lines[index], 'purchase'))) {
         purchaseStatus.className = 'status error';
         purchaseStatus.textContent = 'Cada línea debe tener cantidad y precio válidos.';
         showError('Cada línea debe tener cantidad y precio válidos.');
@@ -9372,7 +8082,7 @@
         purchaseForm.reset();
         purchaseLines.innerHTML = '';
         addPurchaseLine();
-        applyDefaultDateValues();
+        purchaseDateInput.value = purchaseDueDateInput.value = getTodayInputValue();
         purchaseDueDateField.classList.add('field-hidden');
         cashMethodInput.value = '';
         cashOutInput.value = '';
@@ -9409,7 +8119,7 @@
       if (editingRow) {
         const parsedRow = parsePurchaseRow(editingRow);
         const product = findProductById(parsedRow.id);
-        if (!parsedRow.id || parsedRow.cantidad <= 0 || Number.isNaN(parsedRow.costo)) {
+        if (!parsedRow.id || !validInvoiceAmounts(editingRow, 'purchase')) {
           purchaseStatus.className = 'status error';
           purchaseStatus.textContent = 'Completa la fila actual antes de agregar otro producto.';
           return;
@@ -9533,6 +8243,10 @@
       const dateValue = saleDateInput.value;
       const lines = Array.from(saleLines.querySelectorAll('.purchase-row'));
       const productRows = lines.filter(row => salesComposer.isSaleProductLineRow(row));
+      if (!productRows.every(row => salesComposer.validateCustomizationRows(row))) {
+        showError(saleStatus.textContent);
+        return;
+      }
       const extraRows = lines.filter(row => salesComposer.isSaleExtraLineRow(row));
       const parsedExtraLines = extraRows.map(row => ({
         parentLineId: String(row.dataset.parentLineId || ''),
@@ -9562,7 +8276,7 @@
           ...(extraLinesByParent.get(String(row.dataset.lineId || '')) || [])
         ];
         return { id, nombre, cantidad: quantity, precio: price, componentes, sabores, adicionales };
-      }).filter(item => item.id && item.cantidad > 0 && !Number.isNaN(item.precio))
+      })
         .concat(extraSaleItems);
 
       if (!documentValue || !customerValue || !dateValue || !items.length) {
@@ -9572,7 +8286,7 @@
         return;
       }
 
-      if (items.some(item => item.cantidad <= 0 || Number.isNaN(item.precio))) {
+      if (productRows.some((row, index) => !items[index].id || !validInvoiceAmounts(row, 'sale'))) {
         saleStatus.className = 'status error';
         saleStatus.textContent = 'Cada línea debe tener cantidad y precio válidos.';
         showError('Cada línea debe tener cantidad y precio válidos.');
@@ -9684,6 +8398,7 @@
           })
         });
         const result = await response.json();
+        if (response.status === 409) await fetchProductos();
         if (!response.ok) throw new Error(result.error || 'No se pudo registrar la venta.');
 
         saleStatus.textContent = `Venta registrada: ${items.length} productos.`;
@@ -9692,7 +8407,8 @@
         saleForm.reset();
         saleLines.innerHTML = '';
         salesComposer.addSaleLine();
-        applyDefaultDateValues();
+        saleDateInput.value = saleDueDateInput.value = getTodayInputValue();
+        applyDefaultSaleCustomerValue();
         saleDueDateField.classList.add('field-hidden');
         saleCashMethodInput.value = '';
         saleCashReceivedInput.value = '';
@@ -9897,7 +8613,27 @@
       }
     });
     addProductionIngredientButton?.addEventListener('click', () => {
-      addProductionIngredientRow();
+      const picker = document.getElementById('production-ingredient-picker');
+      const productId = String(picker?.value || '').trim();
+      if (!productId) {
+        setProductionStatus('Selecciona un ingrediente para agregarlo.', { error: true });
+        return;
+      }
+      addProductionIngredientRow({ productId });
+      if (picker) {
+        picker.value = '';
+      }
+      refreshProductionIngredientPicker();
+    });
+    document.getElementById('production-ingredient-picker')?.addEventListener('change', event => {
+      const picker = event.currentTarget;
+      const productId = String(picker?.value || '').trim();
+      if (!productId) {
+        return;
+      }
+      addProductionIngredientRow({ productId });
+      picker.value = '';
+      refreshProductionIngredientPicker();
     });
     productionTargetProductInput?.addEventListener('change', renderProductionForm);
     productionFilterSearchInput?.addEventListener('input', renderProductionRecords);
@@ -10256,17 +8992,20 @@
             return;
           }
           setExternalDebtPaymentStatus('Registrando abono...');
+          const complete = preparePaymentOperation('debt', payingExternalDebtId, payload);
           const response = await fetch(buildApiUrl(`/deudas-externas/${encodeURIComponent(payingExternalDebtId)}/abonos`), {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify(payload)
           });
-          if (!response.ok) {
-            throw new Error(await buildApiError(response, 'No se pudo registrar el abono de la deuda externa.'));
+          const result = await readApiResponse(response);
+          if (response.ok && String(result?.debt?.id) !== String(payingExternalDebtId)) {
+            throw new Error('No se pudo confirmar el abono. Revisa el historial antes de reintentar.');
           }
-          const result = await response.json();
+          if (!result?.operationConflict && (response.ok || (response.status === 400 && result?.error))) complete();
+          if (!response.ok) throw new Error(result.error || 'No se pudo registrar el abono de la deuda externa.');
           const updatedDebt = result.debt || null;
-          const latestPayment = updatedDebt ? getLastRecordPayment(updatedDebt, getExternalDebtOriginalAmount(updatedDebt)) : null;
+          const latestPayment = confirmedPayment(result, updatedDebt);
           await fetchExternalDebts();
           closeExternalDebtPaymentModalPanel();
           const successMessage = result.message || 'Abono registrado correctamente en la deuda externa.';
@@ -10430,7 +9169,7 @@
             throw new Error(await buildApiError(response, 'No se pudo registrar el traslado de fondos.'));
           }
           fundTransferForm.reset();
-          applyDefaultDateValues();
+          fundTransferDateInput.value = getTodayInputValue();
           await fetchFundTransfers();
           fundTransferStatus.textContent = 'Traslado de fondos registrado correctamente.';
           showSuccess('Traslado de fondos registrado correctamente.');
