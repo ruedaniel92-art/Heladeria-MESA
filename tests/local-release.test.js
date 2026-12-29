@@ -78,6 +78,23 @@ module.exports = [
     assert.equal((await request("/ventas")).length, 0);
   }),
 
+  scenario("compras e inventario cargan sus selectores sin acceso a facturas ni edicion", async ({ base, admin, product, request }) => {
+    const id = await product({ nombre: "Cono", tipo: "productos", precio: 10, modoControl: "directo", stockMin: 3 });
+    for (const [module, tab] of [["compras", "new"], ["inventario", "initial"]]) {
+      await createUser(base, admin, { username: module, permissions: { [module]: true }, tabPermissions: { [module]: { [tab]: true } } });
+      const token = await loginUser(base, module);
+      const catalog = await request("/" + module + "/catalogo", undefined, { token });
+      assert.equal(catalog.productos[0].id, id);
+      assert.equal(catalog.productos[0].stockMin, 3);
+      assert.doesNotMatch(JSON.stringify(catalog), /precio|costo|ventas|compras/i);
+      for (const route of ["/productos", "/ventas", "/compras", "/ventas/catalogo",
+        module === "compras" ? "/inventario/catalogo" : "/compras/catalogo"]) {
+        await request(route, undefined, { token, status: 403 });
+      }
+      await request("/productos", {}, { token, status: 403 });
+    }
+  }),
+
   scenario("caja puede vender sin consultar costos, historiales ni administrar controles", async ({ base, admin, product, request }) => {
     const id = await product({ nombre: "Cono", tipo: "productos", precio: 10, modoControl: "directo" });
     await request("/inventario/inicial", { productId: id, quantity: 2, unitCost: 4 });

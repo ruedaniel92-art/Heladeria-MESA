@@ -683,6 +683,22 @@ const { registerProductRoutes } = createProductHandlers({
 });
 
 registerProductRoutes();
+
+// Selectors for operators without permission to manage products or view invoices.
+const readStockCatalog = asyncHandler(async (req, res) => {
+  await hydrateStore([COLLECTIONS.productos, COLLECTIONS.sabores, COLLECTIONS.toppings, COLLECTIONS.salsas], { forceRefresh: true });
+  const options = rows => rows.map(({ id, nombre, materiaPrimaId, materiaPrimaNombre }) =>
+    ({ id, nombre, materiaPrimaId, materiaPrimaNombre }));
+  res.json({
+    productos: productos.map(({ id, nombre, tipo, modoControl, stock, stockMin, stockMinimo, medida, controlSabores, rendimientoPorCompra }) =>
+      ({ id, nombre, tipo, modoControl, stock, stockMin: stockMin ?? stockMinimo ?? 0, medida, controlSabores, rendimientoPorCompra })),
+    sabores: options(sabores),
+    toppings: options(toppings),
+    sauces: options(salsas)
+  });
+});
+app.get("/inventario/catalogo", requirePermission("inventario"), readStockCatalog);
+app.get("/compras/catalogo", requirePermission("compras", "new"), readStockCatalog);
 const { registerFlavorCatalogRoutes } = createFlavorCatalogHandlers({
   app,
   asyncHandler,
