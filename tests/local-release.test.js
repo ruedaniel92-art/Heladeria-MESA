@@ -239,6 +239,11 @@ module.exports = [
     const date = new Date(2026, 4, 1);
     assert.equal(dashboard.buildDashboardFinancialSnapshot(date).monthExpensePayments, 100);
     assert.equal(dashboard.buildDashboardIncomeStatementMonth(date).utilidadNeta, -100);
+    state.paymentCategories = [{ id: "renta", descripcion: "Gasto", nombre: "Alquiler" }, { id: "equipo", descripcion: "Activo" }];
+    state.externalDebts.push({ fecha: "2026-05-01", type: "por-pagar", categoria: "renta", amount: 25 },
+      { fecha: "2026-05-01", type: "por-pagar", categoria: "equipo", amount: 80 });
+    assert.equal(dashboard.buildDashboardFinancialSnapshot(date).monthExpensePayments, 125);
+    assert.equal(dashboard.buildDashboardIncomeStatementMonth(date).utilidadNeta, -125);
   } },
 
   { name: "el resumen respeta el primer dia del mes y excluye anuladas", async run() {

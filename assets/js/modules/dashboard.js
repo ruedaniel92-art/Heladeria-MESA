@@ -265,14 +265,26 @@ export function createDashboardModule(context) {
         categoria: getPaymentCategoryName(payment),
         monto: Number(payment.monto || 0)
       }));
-    const detalleGastosDeudas = state.externalDebts.filter(debt => String(debt?.type || '').trim().toLowerCase() === 'por-pagar' && (debt.categoria || debt.category || '').toLowerCase() === 'gasto' && isDateWithinMonthRange(debt.fecha || debt.createdAt, monthStart, nextMonthStart))
-      .map(debt => ({
-        fecha: debt.fecha || debt.createdAt,
-        descripcion: debt.concepto || debt.nota || '',
-        categoria: (debt.categoria || debt.category || 'gasto'),
-        monto: getExternalDebtOriginalAmount(debt),
-        tercero: debt.tercero || ''
-      }));
+    for (const sale of state.sales.filter(isActiveRecord)) {
+      const fecha = sale.paidAt || sale.fecha;
+      if (sale.cardFee > 0 && isDateWithinMonthRange(fecha, monthStart, nextMonthStart)) {
+        detalleGastosPagos.push({ fecha, descripcion: sale.documento, categoria: 'Comisión POS', monto: sale.cardFee });
+      }
+    }
+    const detalleGastosDeudas = [];
+    const categories = new Map((state.paymentCategories || []).map(c => [String(c.id), c]));
+    for (const debt of state.externalDebts) {
+      if (!isActiveRecord(debt) || String(debt?.type || '').trim().toLowerCase() !== 'por-pagar') continue;
+      const fecha = debt.fecha || debt.createdAt;
+      if (!isDateWithinMonthRange(fecha, monthStart, nextMonthStart)) continue;
+      const id = String(debt.categoria || debt.category || '').trim();
+      const category = categories.get(id);
+      if (String(category?.descripcion || id).trim().toLowerCase() !== 'gasto') continue;
+      detalleGastosDeudas.push({
+        fecha, descripcion: debt.concepto || debt.nota || '', categoria: category?.nombre || id,
+        monto: getExternalDebtOriginalAmount(debt), tercero: debt.tercero || ''
+      });
+    }
     const gastos = [...detalleGastosPagos, ...detalleGastosDeudas].reduce((sum, entry) => sum + Number(entry.monto || 0), 0);
     return { gastos, detalleGastosPagos, detalleGastosDeudas };
   }
@@ -990,8 +1002,8 @@ export function createDashboardModule(context) {
       const expenses = [...(item.detalleGastosPagos || []), ...(item.detalleGastosDeudas || [])];
       const expenseGroups = expenses.reduce((groups, expense) => {
         const category = expense.categoria || 'Otros';
-        if (!groups[category]) {
-          groups[category] = [];
+        if (!Object.hasOwn(groups, category)) {
+          Object.defineProperty(groups, category, { value: [], enumerable: true });
         }
         groups[category].push(expense);
         return groups;

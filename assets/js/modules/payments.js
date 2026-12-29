@@ -224,6 +224,8 @@ export function createPaymentsModule(context) {
     fundOpeningCashInput.value = settings.openingCashBalance.toFixed(2);
     fundOpeningBankInput.value = settings.openingBankBalance.toFixed(2);
     fundMinimumCashInput.value = settings.minimumCashReserve.toFixed(2);
+    const rate = document.getElementById('fund-card-rate');
+    if (rate) rate.value = String(state.fundSettings?.cardRate ?? 0);
   }
 
   function getFundMovementModuleLabel(moduleName) {
@@ -301,6 +303,23 @@ export function createPaymentsModule(context) {
     }
 
     state.sales.forEach(sale => {
+      if (String(sale.status || '').toLowerCase() === 'anulada') return;
+      if (sale.paymentBreakdown && sale.paymentType === 'contado') {
+        for (const method of ['efectivo', 'tarjeta', 'transferencia']) {
+          const amount = Number(sale.paymentBreakdown[method] || 0);
+          if (!amount) continue;
+          movementEntries.push({
+            id: 'sale-' + sale.id + '-' + method, account: getFundAccountFromPaymentMethod(method),
+            direction: 'entrada', amount, date: sale.paidAt || sale.fecha, module: 'ventas',
+            title: sale.documento, detail: sale.cliente, reference: sale.paymentReference, paymentMethod: method
+          });
+        }
+        if (sale.cardFee > 0) movementEntries.push({
+          id: 'sale-' + sale.id + '-tarjeta-pos', account: 'banco', direction: 'salida', amount: sale.cardFee, date: sale.paidAt || sale.fecha,
+          module: 'pagos', title: 'Comisión POS', detail: sale.documento, paymentMethod: 'tarjeta'
+        });
+        return;
+      }
       const totalAmount = getSaleTotalAmount(sale);
       getNormalizedRecordPaymentHistory(sale, totalAmount).forEach((payment, index) => {
         const account = getFundAccountFromPaymentMethod(payment.paymentMethod || payment.account);
