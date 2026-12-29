@@ -80,9 +80,16 @@ module.exports = [
 
   scenario("compras e inventario cargan sus selectores sin acceso a facturas ni edicion", async ({ base, admin, product, request }) => {
     const id = await product({ nombre: "Cono", tipo: "productos", precio: 10, modoControl: "directo", stockMin: 3 });
+    await request("/inventario/inicial", { productId: id, quantity: 4, unitCost: 2 });
+    await request("/inventario/ajustes", { productId: id, adjustmentType: "salida", quantity: 1, note: "Merma" });
     for (const [module, tab] of [["compras", "new"], ["inventario", "initial"]]) {
       await createUser(base, admin, { username: module, permissions: { [module]: true }, tabPermissions: { [module]: { [tab]: true } } });
       const token = await loginUser(base, module);
+      await request("/inventario/movimientos", undefined, { token, status: 403 });
+      if (module === "inventario") {
+        const initial = await request("/inventario/inicial", undefined, { token });
+        assert.deepEqual(initial.map(record => record.tipo), ["inventario-inicial"]);
+      } else await request("/inventario/inicial", undefined, { token, status: 403 });
       const catalog = await request("/" + module + "/catalogo", undefined, { token });
       assert.equal(catalog.productos[0].id, id);
       assert.equal(catalog.productos[0].stockMin, 3);

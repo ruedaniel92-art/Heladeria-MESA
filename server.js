@@ -697,6 +697,10 @@ const readStockCatalog = asyncHandler(async (req, res) => {
     sauces: options(salsas)
   });
 });
+app.get("/inventario/inicial", requirePermission("inventario", "initial"), asyncHandler(async (req, res) => {
+  await hydrateStore([COLLECTIONS.inventoryMovements], { forceRefresh: true });
+  res.json(inventoryMovements.filter(row => String(row.tipo || "").trim().toLowerCase() === "inventario-inicial"));
+}));
 app.get("/inventario/catalogo", requirePermission("inventario"), readStockCatalog);
 app.get("/compras/catalogo", requirePermission("compras", "new"), readStockCatalog);
 // The accounts tabs need open balances, not the full sales or purchases register.
