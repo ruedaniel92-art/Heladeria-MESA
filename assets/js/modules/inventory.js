@@ -1,3 +1,5 @@
+import { businessDate } from '../core/business-date.js';
+
 export function createInventoryModule(context) {
   const {
     state,
@@ -78,8 +80,8 @@ export function createInventoryModule(context) {
 
   function getInventoryKardexDateRange() {
     const useRange = inventoryKardexDateModeInput?.value === 'range';
-    const startDate = useRange && inventoryKardexDateStartInput?.value ? new Date(inventoryKardexDateStartInput.value) : null;
-    const endDate = useRange && inventoryKardexDateEndInput?.value ? new Date(inventoryKardexDateEndInput.value) : null;
+    const startDate = useRange && inventoryKardexDateStartInput?.value ? businessDate(inventoryKardexDateStartInput.value) : null;
+    const endDate = useRange && inventoryKardexDateEndInput?.value ? businessDate(inventoryKardexDateEndInput.value) : null;
     if (startDate && !Number.isNaN(startDate.getTime())) {
       startDate.setHours(0, 0, 0, 0);
     }
@@ -97,7 +99,7 @@ export function createInventoryModule(context) {
     if (!inventorySummaryCutoffDateInput?.value) {
       return null;
     }
-    const cutoffDate = new Date(inventorySummaryCutoffDateInput.value);
+    const cutoffDate = businessDate(inventorySummaryCutoffDateInput.value);
     if (Number.isNaN(cutoffDate.getTime())) {
       return null;
     }
@@ -154,7 +156,7 @@ export function createInventoryModule(context) {
         const soldProduct = findProductByIdOrName(item.id, item.nombre);
         const soldQuantity = Number(item.cantidad || 0);
 
-        if (soldProduct && String(soldProduct.id) === productKey && ['directo', 'preparacion-interna'].includes(getProductInventoryMode(soldProduct))) {
+        if (soldProduct && String(soldProduct.id) === productKey && ['directo', 'preparacion-interna'].includes(item.modoControl || getProductInventoryMode(soldProduct))) {
           pushMovement({
             date: venta.fecha,
             type: 'Venta',
@@ -165,8 +167,9 @@ export function createInventoryModule(context) {
           });
         }
 
-        if (soldProduct && productUsesRecipe(soldProduct)) {
-          (soldProduct.ingredientes || []).forEach(ingredient => {
+        const recorded = Array.isArray(item.ingredientes);
+        if (recorded || (soldProduct && productUsesRecipe(soldProduct))) {
+          (recorded ? item.ingredientes : soldProduct.ingredientes || []).forEach(ingredient => {
             const ingredientProduct = findProductByIdOrName(ingredient.id, ingredient.nombre);
             if (!ingredientProduct || String(ingredientProduct.id) !== productKey) {
               return;
@@ -175,8 +178,9 @@ export function createInventoryModule(context) {
               date: venta.fecha,
               type: 'Venta receta',
               document,
-              detail: `Consumo en ${soldProduct.nombre}`,
-              output: Number(ingredient.cantidad || 0) * soldQuantity,
+              detail: `Consumo en ${item.nombre || soldProduct?.nombre || 'receta'}`,
+              output: Number(ingredient.cantidad || 0) * (recorded ? 1 : soldQuantity),
+              totalCost: ingredient.costoTotalFinal ?? ingredient.costoTotalProvisional ?? null,
               sortPriority: 30
             });
           });
@@ -192,6 +196,7 @@ export function createInventoryModule(context) {
             document,
             detail: `Componente de ${soldProduct?.nombre || item.nombre || 'producto personalizado'}`,
             output: Number(component.cantidadTotal || (Number(component.cantidad || 0) * soldQuantity)),
+            totalCost: component.costoTotalFinal ?? component.costoTotalProvisional ?? null,
             sortPriority: 35
           });
         });
@@ -269,14 +274,14 @@ export function createInventoryModule(context) {
         detail: [movement.observacion || 'Movimiento manual de inventario', linkedLabel].filter(Boolean).join(' · '),
         input: isInput ? quantity : 0,
         output: isInput ? 0 : quantity,
-        unitCost: isInput ? Number(movement.costoUnitario || 0) : null,
-        totalCost: isInput ? Number(movement.costoTotal || (quantity * Number(movement.costoUnitario || 0))) : null,
+        unitCost: isInput ? movement.costoUnitario : null,
+        totalCost: isInput ? movement.costoTotal : null,
         sortPriority: movementType === 'inventario-inicial' ? 5 : 15
       });
     });
 
     const earliestTimestamp = movements.reduce((min, movement) => {
-      const timestamp = movement.date ? new Date(movement.date).getTime() : Number.POSITIVE_INFINITY;
+      const timestamp = movement.date ? businessDate(movement.date).getTime() : Number.POSITIVE_INFINITY;
       return Math.min(min, Number.isNaN(timestamp) ? Number.POSITIVE_INFINITY : timestamp);
     }, Number.POSITIVE_INFINITY);
 
@@ -301,7 +306,7 @@ export function createInventoryModule(context) {
     return movements
       .map((movement, index) => ({
         ...movement,
-        sortTimestamp: movement.date ? new Date(movement.date).getTime() : 0,
+        sortTimestamp: movement.date ? businessDate(movement.date).setHours(0, 0, 0, 0) : 0,
         index
       }))
       .sort((left, right) => {
@@ -311,17 +316,18 @@ export function createInventoryModule(context) {
         if (left.sortPriority !== right.sortPriority) {
           return left.sortPriority - right.sortPriority;
         }
-        return left.index - right.index;
+        return businessDate(left.date) - businessDate(right.date) || left.index - right.index;
       })
       .map(movement => {
-        let movementUnitCost = Number(movement.unitCost || 0);
-        let movementTotalCost = Number(movement.totalCost || 0);
+        let movementUnitCost = Number(movement.unitCost ?? NaN);
+        let movementTotalCost = Number(movement.totalCost ?? NaN);
 
         if (movement.input > 0) {
-          if ((Number.isNaN(movementUnitCost) || movementUnitCost < 0) && movementTotalCost > 0) {
-            movementUnitCost = movementTotalCost / movement.input;
+          if (!Number.isFinite(movementUnitCost) || movementUnitCost < 0) {
+            movementUnitCost = Number.isFinite(movementTotalCost) && movementTotalCost > 0
+              ? movementTotalCost / movement.input : 0;
           }
-          if ((Number.isNaN(movementTotalCost) || movementTotalCost < 0) && movementUnitCost >= 0) {
+          if (!Number.isFinite(movementTotalCost) || movementTotalCost < 0) {
             movementTotalCost = movement.input * movementUnitCost;
           }
           layers.push({ quantity: movement.input, value: movementTotalCost });
@@ -369,15 +375,15 @@ export function createInventoryModule(context) {
       .filter(movement => {
         if (!useRange) return true;
         if (!movement.date) return true;
-        const movementDate = new Date(movement.date);
+        const movementDate = businessDate(movement.date);
         if (Number.isNaN(movementDate.getTime())) return false;
         const matchesStart = startDate ? movementDate >= startDate : true;
         const matchesEnd = endDate ? movementDate <= endDate : true;
         return matchesStart && matchesEnd;
       })
       .sort((left, right) => {
-        const leftTime = left.date ? new Date(left.date).getTime() : 0;
-        const rightTime = right.date ? new Date(right.date).getTime() : 0;
+        const leftTime = left.date ? businessDate(left.date).getTime() : 0;
+        const rightTime = right.date ? businessDate(right.date).getTime() : 0;
         if (leftTime !== rightTime) {
           return leftTime - rightTime;
         }

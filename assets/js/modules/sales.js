@@ -1,3 +1,5 @@
+import { businessDate } from '../core/business-date.js';
+
 export function createSalesModule(context) {
   const {
     state,
@@ -160,6 +162,10 @@ export function createSalesModule(context) {
   function startEditSalePaymentEntry(paymentEntry) {
     if (!paymentEntry) return;
     editingSalePaymentEntryId = paymentEntry.id;
+    submitSalePayableButton.style.display = 'inline-flex';
+    [salePayableMethodInput, salePayableDateInput, salePayableAmountInput, salePayableReferenceInput].forEach(input => {
+      input.disabled = false;
+    });
     salePayableMethodInput.value = paymentEntry.paymentMethod || 'efectivo';
     salePayableDateInput.value = getDateInputValue(paymentEntry.date, getTodayInputValue());
     salePayableAmountInput.value = Number(paymentEntry.amount || 0).toFixed(2);
@@ -205,8 +211,8 @@ export function createSalesModule(context) {
     renderAccountStatementTable(salePayableHistory, sale, totalAmount, 'Aún no hay cobros registrados para esta venta.', {
       renderActions: entry => `
         <div class="purchase-row-actions">
-          <button type="button" class="secondary-btn action-icon-btn" data-sale-payment-entry-edit="${escapeHtml(entry.id)}" title="Editar abono">✎</button>
-          <button type="button" class="secondary-btn action-icon-btn" data-sale-payment-entry-print="${escapeHtml(entry.id)}" title="Imprimir recibo">🧾</button>
+          <button type="button" class="secondary-btn action-icon-btn" data-sale-payment-entry-edit="${escapeHtml(entry.id)}" title="Editar abono">${getActionIcon('Editar abono')}</button>
+          <button type="button" class="secondary-btn action-icon-btn" data-sale-payment-entry-print="${escapeHtml(entry.id)}" title="Imprimir recibo">${getActionIcon('Imprimir recibo')}</button>
         </div>
       `
     });
@@ -272,7 +278,7 @@ export function createSalesModule(context) {
     if (documentComparison !== 0) {
       return documentComparison;
     }
-    return new Date(right?.fecha || right?.createdAt || 0).getTime() - new Date(left?.fecha || left?.createdAt || 0).getTime();
+    return businessDate(right?.fecha || right?.createdAt || 0).getTime() - businessDate(left?.fecha || left?.createdAt || 0).getTime();
   }
 
   function getFilteredSales() {
@@ -281,8 +287,9 @@ export function createSalesModule(context) {
     const productFilter = saleFilterProductInput.value.trim().toLowerCase();
     const methodFilter = saleFilterMethodInput.value;
     const useDateRange = saleFilterDateModeInput.value === 'range';
-    const startDate = useDateRange && saleFilterDateStartInput.value ? new Date(saleFilterDateStartInput.value) : null;
-    const endDate = useDateRange && saleFilterDateEndInput.value ? new Date(saleFilterDateEndInput.value) : null;
+    const startDate = useDateRange && saleFilterDateStartInput.value ? businessDate(saleFilterDateStartInput.value) : null;
+    const endDate = useDateRange && saleFilterDateEndInput.value ? businessDate(saleFilterDateEndInput.value) : null;
+    endDate?.setHours(23, 59, 59, 999);
 
     return state.sales.filter(venta => {
       const matchesDocument = documentFilter ? String(venta.documento || '').toLowerCase().includes(documentFilter) : true;
@@ -291,7 +298,7 @@ export function createSalesModule(context) {
         ? true
         : String(venta.paymentMethod || '').toLowerCase() === methodFilter
           || (methodFilter === 'credito' && String(venta.paymentType || '').toLowerCase() === 'credito');
-      const saleDate = new Date(venta.fecha);
+      const saleDate = businessDate(venta.fecha);
       const matchesStart = startDate ? saleDate >= startDate : true;
       const matchesEnd = endDate ? saleDate <= endDate : true;
       const matchesProduct = productFilter
@@ -338,7 +345,7 @@ export function createSalesModule(context) {
 
   function getDueDayDifference(dueDate, today) {
     if (!dueDate) return null;
-    const dueCopy = new Date(dueDate);
+    const dueCopy = businessDate(dueDate);
     dueCopy.setHours(0, 0, 0, 0);
     return Math.round((dueCopy.getTime() - today.getTime()) / 86400000);
   }
@@ -347,7 +354,7 @@ export function createSalesModule(context) {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     return getCreditReceivables().map(venta => {
-      const dueDate = venta.dueDate ? new Date(venta.dueDate) : null;
+      const dueDate = venta.dueDate ? businessDate(venta.dueDate) : null;
       const dayDifference = getDueDayDifference(dueDate, today);
       const totalAmount = getSaleTotalAmount(venta);
       const paidAmount = getSalePaidAmount(venta);
@@ -424,15 +431,15 @@ export function createSalesModule(context) {
     const customerFilter = receivablesFilterCustomerInput.value.trim().toLowerCase();
     const statusFilter = receivablesFilterStatusInput.value;
     const useDateRange = receivablesFilterDateModeInput.value === 'range';
-    const dateStart = useDateRange && receivablesFilterDateStartInput.value ? new Date(receivablesFilterDateStartInput.value) : null;
-    const dateEnd = useDateRange && receivablesFilterDateEndInput.value ? new Date(receivablesFilterDateEndInput.value) : null;
+    const dateStart = useDateRange && receivablesFilterDateStartInput.value ? businessDate(receivablesFilterDateStartInput.value) : null;
+    const dateEnd = useDateRange && receivablesFilterDateEndInput.value ? businessDate(receivablesFilterDateEndInput.value) : null;
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
     return state.sales.filter(venta => {
       if (isCancelledSale(venta)) return false;
       if (!isCreditSale(venta) || isPaidCreditSale(venta)) return false;
-      const invoiceDate = venta.fecha ? new Date(venta.fecha) : null;
+      const invoiceDate = venta.fecha ? businessDate(venta.fecha) : null;
       if (invoiceDate) invoiceDate.setHours(0, 0, 0, 0);
       const statusValue = getSaleAccountStatus(venta).key === 'overdue' ? 'overdue' : 'pending';
       const matchesDocument = documentFilter ? String(venta.documento || '').toLowerCase().includes(documentFilter) : true;
@@ -442,8 +449,8 @@ export function createSalesModule(context) {
       const matchesDateEnd = dateEnd && invoiceDate ? invoiceDate <= dateEnd : !dateEnd;
       return matchesDocument && matchesCustomer && matchesStatus && matchesDateStart && matchesDateEnd;
     }).sort((a, b) => {
-      const dueA = a.dueDate ? new Date(a.dueDate) : null;
-      const dueB = b.dueDate ? new Date(b.dueDate) : null;
+      const dueA = a.dueDate ? businessDate(a.dueDate) : null;
+      const dueB = b.dueDate ? businessDate(b.dueDate) : null;
       const diffA = getDueDayDifference(dueA, today);
       const diffB = getDueDayDifference(dueB, today);
       const overdueRankA = diffA !== null && diffA < 0 ? 0 : 1;
@@ -542,7 +549,7 @@ export function createSalesModule(context) {
                   <td>
                     <div class="purchase-row-actions">
                       ${allowPaymentEditing ? `<button type="button" class="secondary-btn action-icon-btn registro-payment-btn" data-registro-sale-pay="${escapeHtml(String(venta.id || ''))}" title="${escapeHtml(actionLabel)}">${getActionIcon(actionLabel)}</button>` : ''}
-                      ${!isCancelledSale(venta) ? `<button type="button" class="secondary-btn cancel-record-btn" data-sale-cancel="${escapeHtml(String(venta.id || ''))}" title="Anular venta">Anular</button>` : '<span class="status-chip pending">Anulada</span>'}
+                      ${!isCancelledSale(venta) ? `<button type="button" class="secondary-btn action-icon-btn cancel-record-btn" data-sale-cancel="${escapeHtml(String(venta.id || ''))}" title="Anular venta" aria-label="Anular venta"><span class="action-glyph action-glyph-delete" aria-hidden="true"></span></button>` : '<span class="status-chip pending">Anulada</span>'}
                     </div>
                   </td>
                 </tr>
@@ -612,7 +619,7 @@ export function createSalesModule(context) {
         </thead>
         <tbody>
           ${receivables.map(venta => {
-            const dueDate = venta.dueDate ? new Date(venta.dueDate) : null;
+            const dueDate = venta.dueDate ? businessDate(venta.dueDate) : null;
             const dayDifference = getDueDayDifference(dueDate, today);
             const totalAmount = getSaleTotalAmount(venta);
             const paidAmount = getSalePaidAmount(venta);

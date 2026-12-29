@@ -1,3 +1,5 @@
+import { businessDate } from '../core/business-date.js';
+
 export function createPurchasesModule(context) {
   const {
     state,
@@ -152,8 +154,8 @@ export function createPurchasesModule(context) {
   }
 
   function comparePurchasesByDateDescending(left, right) {
-    const leftDate = new Date(left?.fecha || left?.createdAt || 0).getTime();
-    const rightDate = new Date(right?.fecha || right?.createdAt || 0).getTime();
+    const leftDate = businessDate(left?.fecha || left?.createdAt || 0).getTime();
+    const rightDate = businessDate(right?.fecha || right?.createdAt || 0).getTime();
     if (leftDate !== rightDate) {
       return rightDate - leftDate;
     }
@@ -168,6 +170,10 @@ export function createPurchasesModule(context) {
       return;
     }
     editingPurchasePaymentEntryId = paymentEntry.id;
+    submitPurchasePayableButton.style.display = 'inline-flex';
+    [purchasePayableMethodInput, purchasePayableDateInput, purchasePayableAmountInput, purchasePayableReferenceInput].forEach(input => {
+      input.disabled = false;
+    });
     purchasePayableMethodInput.value = paymentEntry.paymentMethod || 'efectivo';
     purchasePayableDateInput.value = getDateInputValue(paymentEntry.date, getTodayInputValue());
     purchasePayableAmountInput.value = Number(paymentEntry.amount || 0).toFixed(2);
@@ -213,8 +219,8 @@ export function createPurchasesModule(context) {
     renderAccountStatementTable(purchasePayableHistory, purchase, totalAmount, 'Aun no hay abonos registrados para esta compra.', {
       renderActions: entry => `
         <div class="purchase-row-actions">
-          <button type="button" class="secondary-btn action-icon-btn" data-purchase-payment-entry-edit="${escapeHtml(entry.id)}" title="Editar abono">✎</button>
-          <button type="button" class="secondary-btn action-icon-btn" data-purchase-payment-entry-print="${escapeHtml(entry.id)}" title="Imprimir recibo">🧾</button>
+          <button type="button" class="secondary-btn action-icon-btn" data-purchase-payment-entry-edit="${escapeHtml(entry.id)}" title="Editar abono">${getActionIcon('Editar abono')}</button>
+          <button type="button" class="secondary-btn action-icon-btn" data-purchase-payment-entry-print="${escapeHtml(entry.id)}" title="Imprimir recibo">${getActionIcon('Imprimir recibo')}</button>
         </div>
       `
     });
@@ -268,14 +274,15 @@ export function createPurchasesModule(context) {
     const productFilter = filterProductInput.value.trim().toLowerCase();
     const methodFilter = filterMethodInput.value;
     const useDateRange = filterDateModeInput.value === 'range';
-    const startDate = useDateRange && filterDateStartInput.value ? new Date(filterDateStartInput.value) : null;
-    const endDate = useDateRange && filterDateEndInput.value ? new Date(filterDateEndInput.value) : null;
+    const startDate = useDateRange && filterDateStartInput.value ? businessDate(filterDateStartInput.value) : null;
+    const endDate = useDateRange && filterDateEndInput.value ? businessDate(filterDateEndInput.value) : null;
+    endDate?.setHours(23, 59, 59, 999);
 
     return state.purchases.filter(compra => {
       const matchesDocument = documentFilter ? String(compra.documento || compra.document || '').toLowerCase().includes(documentFilter) : true;
       const matchesSupplier = supplierFilter ? String(compra.proveedor || '').toLowerCase().includes(supplierFilter) : true;
       const matchesMethod = methodFilter === 'all' ? true : String(compra.paymentMethod || '').toLowerCase() === methodFilter;
-      const purchaseDate = new Date(compra.fecha);
+      const purchaseDate = businessDate(compra.fecha);
       const matchesStart = startDate ? purchaseDate >= startDate : true;
       const matchesEnd = endDate ? purchaseDate <= endDate : true;
       const matchesProduct = productFilter ? (Array.isArray(compra.items) ? compra.items.some(item => String(item.nombre || '').toLowerCase().includes(productFilter)) : String(compra.nombre || '').toLowerCase().includes(productFilter)) : true;
@@ -433,34 +440,44 @@ export function createPurchasesModule(context) {
           </tr>
         </thead>
         <tbody>
-          ${filtered.flatMap(compra => compra.items.map(item => {
-            const total = Number(item.costo) * Number(item.cantidad);
-            const allowPaymentEditing = canManagePurchasePayment(compra) && !isCancelledPurchase(compra);
-            const actionLabel = getPurchasePaymentActionLabel(compra);
-            const linkedLabel = item.flavorName || item.toppingName || item.sauceName || '';
-            const productLabel = linkedLabel ? `${item.nombre} · ${linkedLabel}` : item.nombre;
-            return `
-              <tr>
+          ${filtered.flatMap(compra => {
+            if (!Array.isArray(compra.items) || !compra.items.length) {
+              return [`<tr>
                 <td><button type="button" class="invoice-link-btn" data-purchase-id="${escapeHtml(String(compra.id || ''))}" title="Ver detalle de compra">${escapeHtml(compra.documento || compra.document)}</button></td>
                 <td>${escapeHtml(compra.proveedor || '')}</td>
                 <td>${formatDate(compra.fecha)}</td>
-                <td>${escapeHtml(getPurchasePaymentTypeLabel(compra))}</td>
-                <td>${escapeHtml(compra.paymentMethod || '')}</td>
-                <td>${buildReceiptReferenceMarkup(compra.paymentReference, 'purchase-receipt', compra.id)}</td>
-                <td>${compra.paidAt ? formatDate(compra.paidAt) : '-'}</td>
-                <td>${escapeHtml(productLabel)}</td>
-                <td>${Number(item.cantidad)}</td>
-                <td>${formatCurrency(item.costo)}</td>
-                <td>${formatCurrency(total)}</td>
-                <td>
-                  <div class="purchase-row-actions">
-                    ${allowPaymentEditing ? `<button type="button" class="secondary-btn action-icon-btn registro-payment-btn" data-registro-purchase-pay="${escapeHtml(String(compra.id))}" title="${escapeHtml(actionLabel)}">${getActionIcon(actionLabel)}</button>` : ''}
-                    ${!isCancelledPurchase(compra) ? `<button type="button" class="secondary-btn cancel-record-btn" data-purchase-cancel="${escapeHtml(String(compra.id))}" title="Anular compra">Anular</button>` : '<span class="status-chip pending">Anulada</span>'}
-                  </div>
-                </td>
-              </tr>
-            `;
-          })).join('')}
+                <td colspan="9">Sin partidas</td>
+              </tr>`];
+            }
+            return compra.items.map(item => {
+              const total = Number(item.costo) * Number(item.cantidad);
+              const allowPaymentEditing = canManagePurchasePayment(compra) && !isCancelledPurchase(compra);
+              const actionLabel = getPurchasePaymentActionLabel(compra);
+              const linkedLabel = item.flavorName || item.toppingName || item.sauceName || '';
+              const productLabel = linkedLabel ? `${item.nombre} · ${linkedLabel}` : item.nombre;
+              return `
+                <tr>
+                  <td><button type="button" class="invoice-link-btn" data-purchase-id="${escapeHtml(String(compra.id || ''))}" title="Ver detalle de compra">${escapeHtml(compra.documento || compra.document)}</button></td>
+                  <td>${escapeHtml(compra.proveedor || '')}</td>
+                  <td>${formatDate(compra.fecha)}</td>
+                  <td>${escapeHtml(getPurchasePaymentTypeLabel(compra))}</td>
+                  <td>${escapeHtml(compra.paymentMethod || '')}</td>
+                  <td>${buildReceiptReferenceMarkup(compra.paymentReference, 'purchase-receipt', compra.id)}</td>
+                  <td>${compra.paidAt ? formatDate(compra.paidAt) : '-'}</td>
+                  <td>${escapeHtml(productLabel)}</td>
+                  <td>${Number(item.cantidad)}</td>
+                  <td>${formatCurrency(item.costo)}</td>
+                  <td>${formatCurrency(total)}</td>
+                  <td>
+                    <div class="purchase-row-actions">
+                      ${allowPaymentEditing ? `<button type="button" class="secondary-btn action-icon-btn registro-payment-btn" data-registro-purchase-pay="${escapeHtml(String(compra.id))}" title="${escapeHtml(actionLabel)}">${getActionIcon(actionLabel)}</button>` : ''}
+                      ${!isCancelledPurchase(compra) ? `<button type="button" class="secondary-btn action-icon-btn cancel-record-btn" data-purchase-cancel="${escapeHtml(String(compra.id))}" title="Anular compra" aria-label="Anular compra"><span class="action-glyph action-glyph-delete" aria-hidden="true"></span></button>` : '<span class="status-chip pending">Anulada</span>'}
+                    </div>
+                  </td>
+                </tr>
+              `;
+            });
+          }).join('')}
         </tbody>
       </table>
     `;
@@ -486,7 +503,7 @@ export function createPurchasesModule(context) {
 
   function getDueDayDifference(dueDate, today) {
     if (!dueDate) return null;
-    const dueCopy = new Date(dueDate);
+    const dueCopy = businessDate(dueDate);
     dueCopy.setHours(0, 0, 0, 0);
     return Math.round((dueCopy.getTime() - today.getTime()) / 86400000);
   }
@@ -506,16 +523,16 @@ export function createPurchasesModule(context) {
     const supplierFilter = payablesFilterSupplierInput.value.trim().toLowerCase();
     const statusFilter = payablesFilterStatusInput.value;
     const useDateRange = payablesFilterDateModeInput.value === 'range';
-    const dateStart = useDateRange && payablesFilterDateStartInput.value ? new Date(payablesFilterDateStartInput.value) : null;
-    const dateEnd = useDateRange && payablesFilterDateEndInput.value ? new Date(payablesFilterDateEndInput.value) : null;
+    const dateStart = useDateRange && payablesFilterDateStartInput.value ? businessDate(payablesFilterDateStartInput.value) : null;
+    const dateEnd = useDateRange && payablesFilterDateEndInput.value ? businessDate(payablesFilterDateEndInput.value) : null;
     const today = new Date();
     today.setHours(0, 0, 0, 0);
 
     return state.purchases.filter(compra => {
       if (isCancelledPurchase(compra)) return false;
       if (!isCreditPurchase(compra) || isPaidCreditPurchase(compra)) return false;
-      const dueDate = compra.dueDate ? new Date(compra.dueDate) : null;
-      const invoiceDate = compra.fecha ? new Date(compra.fecha) : null;
+      const dueDate = compra.dueDate ? businessDate(compra.dueDate) : null;
+      const invoiceDate = compra.fecha ? businessDate(compra.fecha) : null;
       if (invoiceDate) invoiceDate.setHours(0, 0, 0, 0);
       const invoiceDocument = String(compra.documento || compra.document || '').toLowerCase();
       const supplier = String(compra.proveedor || '').toLowerCase();
@@ -527,8 +544,8 @@ export function createPurchasesModule(context) {
       const matchesDateEnd = dateEnd && invoiceDate ? invoiceDate <= dateEnd : !dateEnd;
       return matchesDocument && matchesSupplier && matchesStatus && matchesDateStart && matchesDateEnd;
     }).sort((a, b) => {
-      const dueA = a.dueDate ? new Date(a.dueDate) : null;
-      const dueB = b.dueDate ? new Date(b.dueDate) : null;
+      const dueA = a.dueDate ? businessDate(a.dueDate) : null;
+      const dueB = b.dueDate ? businessDate(b.dueDate) : null;
       const diffA = getDueDayDifference(dueA, today);
       const diffB = getDueDayDifference(dueB, today);
       const overdueRankA = diffA !== null && diffA < 0 ? 0 : 1;
@@ -545,7 +562,7 @@ export function createPurchasesModule(context) {
     const today = new Date();
     today.setHours(0, 0, 0, 0);
     return getCreditPayables().map(compra => {
-      const dueDate = compra.dueDate ? new Date(compra.dueDate) : null;
+      const dueDate = compra.dueDate ? businessDate(compra.dueDate) : null;
       const dayDifference = getDueDayDifference(dueDate, today);
       const totalAmount = getPurchaseTotalAmount(compra);
       const paidAmount = getPurchasePaidAmount(compra);
@@ -651,7 +668,7 @@ export function createPurchasesModule(context) {
         </thead>
         <tbody>
           ${payables.map(compra => {
-            const dueDate = compra.dueDate ? new Date(compra.dueDate) : null;
+            const dueDate = compra.dueDate ? businessDate(compra.dueDate) : null;
             const dayDifference = getDueDayDifference(dueDate, today);
             const totalAmount = getPurchaseTotalAmount(compra);
             const paidAmount = getPurchasePaidAmount(compra);

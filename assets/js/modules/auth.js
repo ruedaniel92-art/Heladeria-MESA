@@ -154,60 +154,33 @@ export function createAuthModule(context) {
   
     securityUsersList.innerHTML = state.auth.users.map(user => {
       const permissions = normalizeModulePermissions(user.permissions, user.role);
+      const visibleModules = Object.entries(permissions)
+        .filter(([, enabled]) => enabled)
+        .map(([module]) => module);
+      const permissionPreview = user.role === 'admin'
+        ? 'Todos los modulos'
+        : `${visibleModules.length} modulo${visibleModules.length === 1 ? '' : 's'}`;
       return `
         <article class="security-user-card" data-user-id="${escapeHtml(user.id)}">
-          <div class="security-user-header">
-            <div>
+          <div class="security-user-main">
+            <div class="security-avatar" aria-hidden="true">${escapeHtml((user.nombre || user.username || 'U').trim().charAt(0).toUpperCase() || 'U')}</div>
+            <div class="security-user-copy">
               <strong>${escapeHtml(user.nombre || user.username || 'Usuario')}</strong>
               <span>${escapeHtml(user.username || '')}</span>
             </div>
-            <span>${user.updatedAt ? `Actualizado ${escapeHtml(formatDate(user.updatedAt))}` : 'Sin cambios recientes'}</span>
           </div>
-          <div class="form-grid">
-            <div class="field">
-              <label>Nombre</label>
-              <input type="text" data-user-field="nombre" value="${escapeHtml(user.nombre || '')}" />
-            </div>
-            <div class="field">
-              <label>Rol</label>
-              <select data-user-field="role">
-                <option value="user" ${user.role === 'user' ? 'selected' : ''}>Usuario</option>
-                <option value="admin" ${user.role === 'admin' ? 'selected' : ''}>Administrador</option>
-              </select>
-            </div>
-            <div class="field">
-              <label>Estado</label>
-              <select data-user-field="active">
-                <option value="true" ${user.active !== false ? 'selected' : ''}>Activo</option>
-                <option value="false" ${user.active === false ? 'selected' : ''}>Inactivo</option>
-              </select>
-            </div>
-            <div class="field">
-              <label>Nueva contraseña</label>
-              <input type="password" data-user-field="password" placeholder="Dejar vacío para mantener" />
-            </div>
+          <div class="security-user-meta">
+            <span class="mini-pill">${user.role === 'admin' ? 'Admin' : 'Usuario'}</span>
+            <span class="mini-pill ${user.active === false ? 'danger-pill' : 'success-pill'}">${user.active === false ? 'Inactivo' : 'Activo'}</span>
+            <span class="mini-pill">${escapeHtml(permissionPreview)}</span>
           </div>
-          <div class="field" style="margin-top: 10px;">
-            <label>Qué puede ver</label>
-            <div class="permission-grid" data-user-permissions>
-              ${buildPermissionCheckboxMarkup(`security-user-${user.id}`, permissions, { disabled: user.role === 'admin' })}
-            </div>
-          </div>
+          <div class="security-user-date">${user.updatedAt ? `Actualizado ${escapeHtml(formatDate(user.updatedAt))}` : 'Sin cambios recientes'}</div>
           <div class="security-user-actions">
-            <button type="button" class="secondary-btn" data-action="save-user">Guardar cambios</button>
-            ${String(user.id) === String(state.auth.user?.id || '') ? '<span class="field-help">Tu propia sesión se actualizará al guardar.</span>' : ''}
+            <button type="button" class="secondary-btn icon-only-btn icon-edit" data-action="edit-user" aria-label="Editar usuario" title="Editar usuario"></button>
           </div>
         </article>
       `;
     }).join('');
-  
-    securityUsersList.querySelectorAll('[data-user-field="role"]').forEach(select => {
-      select.addEventListener('change', event => {
-        const card = event.target.closest('[data-user-id]');
-        const permissionsScope = card?.querySelector('[data-user-permissions]');
-        syncPermissionInputsForRole(permissionsScope, event.target.value);
-      });
-    });
   }
   
   async function fetchAdminUsers() {

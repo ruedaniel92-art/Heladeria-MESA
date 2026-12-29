@@ -1,3 +1,5 @@
+import { businessDate } from '../core/business-date.js';
+
 export function createDashboardModule(context) {
   const {
     state,
@@ -66,12 +68,15 @@ export function createDashboardModule(context) {
     dashboardStockAlerts,
     renderInventoryModeLabel,
     formatInventoryQuantity,
-    getEffectivePaymentOutflowDate,
     buildInventoryKardexMovements,
     getProductInventoryMode,
   } = context;
 
   const saleCostMovementTypes = new Set(['Venta', 'Venta receta', 'Venta sabor', 'Adicional', 'Venta personalizada']);
+
+  function isActiveRecord(record) {
+    return String(record?.status || '').trim().toLowerCase() !== 'anulada';
+  }
 
   function isSameCalendarDay(leftDate, rightDate) {
     return leftDate.getFullYear() === rightDate.getFullYear()
@@ -81,7 +86,7 @@ export function createDashboardModule(context) {
   
   function buildDashboardTopProducts() {
     const productMap = new Map();
-    state.sales.forEach(venta => {
+    state.sales.filter(isActiveRecord).forEach(venta => {
       const items = Array.isArray(venta.items) ? venta.items : [];
       items.forEach(item => {
         const key = String(item.id || item.nombre || '').trim();
@@ -124,8 +129,7 @@ export function createDashboardModule(context) {
           return leftGap - rightGap;
         }
         return String(left.producto.nombre || '').localeCompare(String(right.producto.nombre || ''), 'es', { sensitivity: 'base' });
-      })
-      .slice(0, 5);
+      });
   }
   
   function buildDashboardFinancialSnapshot(referenceDate = new Date()) {
@@ -165,7 +169,7 @@ export function createDashboardModule(context) {
         if (!movement.date) {
           return;
         }
-        const movementDate = new Date(movement.date);
+        const movementDate = businessDate(movement.date);
         if (Number.isNaN(movementDate.getTime())) {
           return;
         }
@@ -175,19 +179,7 @@ export function createDashboardModule(context) {
       });
     });
   
-    state.payments.forEach(payment => {
-      if (!isExpensePayment(payment)) {
-        return;
-      }
-      const outflowDate = getEffectivePaymentOutflowDate(payment);
-      if (!outflowDate || Number.isNaN(outflowDate.getTime())) {
-        return;
-      }
-      if (outflowDate >= monthStart && outflowDate < nextMonthStart) {
-        snapshot.monthExpensePayments += Number(payment.monto || 0);
-      }
-    });
-  
+    snapshot.monthExpensePayments = monthlyExpenses(monthStart, nextMonthStart).gastos;
     return snapshot;
   }
   
@@ -196,9 +188,9 @@ export function createDashboardModule(context) {
     for (let offset = 2; offset >= 0; offset -= 1) {
       const monthDate = new Date(referenceDate.getFullYear(), referenceDate.getMonth() - offset, 1);
       const nextMonthDate = new Date(monthDate.getFullYear(), monthDate.getMonth() + 1, 1);
-      const monthlySales = state.sales.filter(venta => {
+      const monthlySales = state.sales.filter(isActiveRecord).filter(venta => {
         if (!venta.fecha) return false;
-        const saleDate = new Date(venta.fecha);
+        const saleDate = businessDate(venta.fecha);
         if (Number.isNaN(saleDate.getTime())) return false;
         return saleDate >= monthDate && saleDate < nextMonthDate;
       });
@@ -251,7 +243,7 @@ export function createDashboardModule(context) {
     if (!value) {
       return false;
     }
-    const date = new Date(value);
+    const date = businessDate(value);
     if (Number.isNaN(date.getTime())) {
       return false;
     }
@@ -265,11 +257,7 @@ export function createDashboardModule(context) {
       .filter(movement => isDateWithinMonthRange(movement.date, monthStart, nextMonthStart));
   }
   
-  function buildDashboardIncomeStatementMonth(monthDate) {
-    // Declarar los límites del mes antes de usarlos
-    const monthStart = new Date(monthDate.getFullYear(), monthDate.getMonth(), 1);
-    const nextMonthStart = new Date(monthDate.getFullYear(), monthDate.getMonth() + 1, 1);
-    // Desglose de gastos: pagos y deudas externas
+  function monthlyExpenses(monthStart, nextMonthStart) {
     const detalleGastosPagos = state.payments.filter(payment => isExpensePayment(payment) && isDateWithinMonthRange(payment.fecha || payment.createdAt, monthStart, nextMonthStart))
       .map(payment => ({
         fecha: payment.fecha || payment.createdAt,
@@ -279,34 +267,29 @@ export function createDashboardModule(context) {
       }));
     const detalleGastosDeudas = state.externalDebts.filter(debt => String(debt?.type || '').trim().toLowerCase() === 'por-pagar' && (debt.categoria || debt.category || '').toLowerCase() === 'gasto' && isDateWithinMonthRange(debt.fecha || debt.createdAt, monthStart, nextMonthStart))
       .map(debt => ({
-        fecha: debt.fecha,
+        fecha: debt.fecha || debt.createdAt,
         descripcion: debt.concepto || debt.nota || '',
         categoria: (debt.categoria || debt.category || 'gasto'),
         monto: getExternalDebtOriginalAmount(debt),
         tercero: debt.tercero || ''
       }));
-    const ingresos = state.sales.reduce((sum, venta) => {
+    const gastos = [...detalleGastosPagos, ...detalleGastosDeudas].reduce((sum, entry) => sum + Number(entry.monto || 0), 0);
+    return { gastos, detalleGastosPagos, detalleGastosDeudas };
+  }
+
+  function buildDashboardIncomeStatementMonth(monthDate) {
+    // Declarar los límites del mes antes de usarlos
+    const monthStart = new Date(monthDate.getFullYear(), monthDate.getMonth(), 1);
+    const nextMonthStart = new Date(monthDate.getFullYear(), monthDate.getMonth() + 1, 1);
+    // Desglose de gastos: pagos y deudas externas
+    const { gastos, detalleGastosPagos, detalleGastosDeudas } = monthlyExpenses(monthStart, nextMonthStart);
+    const ingresos = state.sales.filter(isActiveRecord).reduce((sum, venta) => {
       return isDateWithinMonthRange(venta.fecha, monthStart, nextMonthStart)
         ? sum + calculateSaleInvoiceTotal(venta)
         : sum;
     }, 0);
     const costMovements = buildDashboardSaleCostMovements(monthStart, nextMonthStart);
     const costos = costMovements.reduce((sum, movement) => sum + Number(movement.totalCost || 0), 0);
-    // Solo pagos con categoría 'gasto'
-    const gastosPagos = state.payments.reduce((sum, payment) => {
-      return isExpensePayment(payment) && isDateWithinMonthRange(payment.fecha || payment.createdAt, monthStart, nextMonthStart)
-        ? sum + Number(payment.monto || 0)
-        : sum;
-    }, 0);
-    // Solo deudas externas 'por pagar' con categoría 'gasto'
-    const gastosDeudasExternas = state.externalDebts.reduce((sum, debt) => {
-      const debtType = String(debt?.type || '').trim().toLowerCase();
-      const debtCategory = (debt.categoria || debt.category || '').toLowerCase();
-      return debtType === 'por-pagar' && debtCategory === 'gasto' && isDateWithinMonthRange(debt.fecha || debt.createdAt, monthStart, nextMonthStart)
-        ? sum + getExternalDebtOriginalAmount(debt)
-        : sum;
-    }, 0);
-    const gastos = gastosPagos + gastosDeudasExternas;
     const utilidadBruta = ingresos - costos;
     const utilidadNeta = utilidadBruta - gastos;
   
@@ -318,11 +301,9 @@ export function createDashboardModule(context) {
       utilidadBruta,
       gastos,
       utilidadNeta,
-      salesCount: state.sales.filter(venta => isDateWithinMonthRange(venta.fecha, monthStart, nextMonthStart)).length,
+      salesCount: state.sales.filter(isActiveRecord).filter(venta => isDateWithinMonthRange(venta.fecha, monthStart, nextMonthStart)).length,
       costMovementsCount: costMovements.length,
-      expenseCount:
-        state.payments.filter(payment => isExpensePayment(payment) && isDateWithinMonthRange(payment.fecha || payment.createdAt, monthStart, nextMonthStart)).length
-        + state.externalDebts.filter(debt => String(debt?.type || '').trim().toLowerCase() === 'por-pagar' && (debt.categoria || debt.category || '').toLowerCase() === 'gasto' && isDateWithinMonthRange(debt.fecha || debt.createdAt, monthStart, nextMonthStart)).length,
+      expenseCount: detalleGastosPagos.length + detalleGastosDeudas.length,
       detalleGastosPagos,
       detalleGastosDeudas
     };
@@ -339,8 +320,8 @@ export function createDashboardModule(context) {
   function getDashboardCashflowFilter() {
     const mode = dashboardCashflowFilterModeInput?.value === 'range' ? 'range' : 'month';
     if (mode === 'range') {
-      const startDate = dashboardCashflowDateStartInput?.value ? new Date(dashboardCashflowDateStartInput.value) : null;
-      const endDate = dashboardCashflowDateEndInput?.value ? new Date(dashboardCashflowDateEndInput.value) : null;
+      const startDate = dashboardCashflowDateStartInput?.value ? businessDate(dashboardCashflowDateStartInput.value) : null;
+      const endDate = dashboardCashflowDateEndInput?.value ? businessDate(dashboardCashflowDateEndInput.value) : null;
       if (startDate && !Number.isNaN(startDate.getTime())) {
         startDate.setHours(0, 0, 0, 0);
       }
@@ -439,19 +420,12 @@ export function createDashboardModule(context) {
         return;
       }
   
-      summaries[account].balance = Number(movement.runningBalance || 0);
-      if (String(movement.module || '').trim().toLowerCase() === 'configuracion') {
-        return;
-      }
-  
-      const movementDate = new Date(movement.date || 0);
-      const isOutsideRange = filter?.mode === 'range'
-        ? Number.isNaN(movementDate.getTime()) || movementDate < rangeStart || movementDate > inclusiveRangeEnd
-        : Number.isNaN(movementDate.getTime()) || movementDate < rangeStart || movementDate >= (exclusiveRangeEnd || fallbackNextMonthStart);
-      if (isOutsideRange) {
-        return;
-      }
-  
+      const movementDate = businessDate(movement.date || 0);
+      if (!Number.isFinite(movementDate.getTime()) || movementDate > inclusiveRangeEnd) return;
+      const amount = Number(movement.amount || 0);
+      summaries[account].balance += movement.direction === 'entrada' ? amount : -amount;
+      if (movementDate < rangeStart || String(movement.module || '').toLowerCase() === 'configuracion') return;
+
       if (movement.direction === 'entrada') {
         summaries[account].monthEntries += Number(movement.amount || 0);
       } else {
@@ -462,6 +436,8 @@ export function createDashboardModule(context) {
           title: movement.title || 'Salida',
           detail: movement.detail || getFundMovementModuleLabel(movement.module),
           module: movement.module,
+          categoryName: movement.categoryName,
+          category: movement.category,
           amount: Number(movement.amount || 0)
         });
       }
@@ -642,7 +618,7 @@ export function createDashboardModule(context) {
             const groupKey = `${ownerKey}-${group.label}-${index}-${Math.round(Number(group.amount || 0) * 100)}`;
             window._dashboardCashFlowGroups[groupKey] = group;
             return `
-            <button type="button" class="dashboard-flow-detail-item" onclick='window.showCashFlowDetailModal(${JSON.stringify(groupKey)})'>
+            <button type="button" class="dashboard-flow-detail-item" data-flow-key="${escapeHtml(groupKey)}">
               <div class="dashboard-flow-detail-main">
                 <strong>${escapeHtml(group.label)}</strong>
                 <span>${escapeHtml(group.meta)}</span>
@@ -691,6 +667,9 @@ export function createDashboardModule(context) {
         ${renderExitDetails(item.exitGroups, item.key)}
       </article>
     `).join('');
+    container.querySelectorAll('[data-flow-key]').forEach(button => {
+      button.addEventListener('click', () => window.showCashFlowDetailModal(button.dataset.flowKey));
+    });
   }
 
   function ensureDashboardExpenseModalSupport() {
@@ -1016,7 +995,7 @@ export function createDashboardModule(context) {
         }
         groups[category].push(expense);
         return groups;
-      }, {});
+      }, Object.create(null));
       const expenseGroupEntries = Object.entries(expenseGroups).map(([category, group], index) => {
         const groupKey = `${item.label}-${category}-${index}`;
         window._dashboardExpenseGroups[groupKey] = { category, items: group };
@@ -1057,7 +1036,7 @@ export function createDashboardModule(context) {
                     <button
                       type="button"
                       class="dashboard-expense-summary-item"
-                      onclick='window.showExpenseModal(${JSON.stringify(groupKey)})'
+                      data-expense-key="${escapeHtml(groupKey)}"
                     >
                       <span style="color:#e74c3c;font-weight:600;font-size:1em;">${escapeHtml(category)}</span>
                       <span style="color:#e74c3c;font-weight:bold;font-size:1.1em;min-width:100px;text-align:right;">${escapeHtml(formatCurrency(group.reduce((sum, expense) => sum + Number(expense.monto || 0), 0)))}</span>
@@ -1075,6 +1054,9 @@ export function createDashboardModule(context) {
         </article>
       `;
     }).join('');
+    container.querySelectorAll('[data-expense-key]').forEach(button => {
+      button.addEventListener('click', () => window.showExpenseModal(button.dataset.expenseKey));
+    });
   }
   function renderDashboard() {
     if (!dashboardSummaryText) return;
@@ -1082,20 +1064,20 @@ export function createDashboardModule(context) {
     const now = new Date();
     const cashflowFilter = getDashboardCashflowFilter();
     const incomeStatementReferenceMonth = getDashboardIncomeStatementReferenceMonth();
-    const receivables = state.sales.filter(venta => isCreditSale(venta) && !isPaidCreditSale(venta));
-    const payables = state.purchases.filter(compra => isCreditPurchase(compra) && !isPaidCreditPurchase(compra));
+    const receivables = state.sales.filter(isActiveRecord).filter(venta => isCreditSale(venta) && !isPaidCreditSale(venta));
+    const payables = state.purchases.filter(isActiveRecord).filter(compra => isCreditPurchase(compra) && !isPaidCreditPurchase(compra));
     const externalDebts = Array.isArray(state.externalDebts) ? state.externalDebts : [];
     const externalReceivables = externalDebts.filter(debt => String(debt?.type || '').trim().toLowerCase() === 'por-cobrar' && getExternalDebtBalanceDue(debt) > 0.0001);
     const externalPayables = externalDebts.filter(debt => String(debt?.type || '').trim().toLowerCase() !== 'por-cobrar' && getExternalDebtBalanceDue(debt) > 0.0001);
-    const todaySales = state.sales.filter(venta => venta.fecha && isSameCalendarDay(new Date(venta.fecha), now));
-    const monthSales = state.sales.filter(venta => {
+    const todaySales = state.sales.filter(isActiveRecord).filter(venta => venta.fecha && isSameCalendarDay(businessDate(venta.fecha), now));
+    const monthSales = state.sales.filter(isActiveRecord).filter(venta => {
       if (!venta.fecha) return false;
-      const saleDate = new Date(venta.fecha);
+      const saleDate = businessDate(venta.fecha);
       return saleDate.getFullYear() === now.getFullYear() && saleDate.getMonth() === now.getMonth();
     });
-    const monthPurchases = state.purchases.filter(compra => {
+    const monthPurchases = state.purchases.filter(isActiveRecord).filter(compra => {
       if (!compra.fecha) return false;
-      const purchaseDate = new Date(compra.fecha);
+      const purchaseDate = businessDate(compra.fecha);
       return purchaseDate.getFullYear() === now.getFullYear() && purchaseDate.getMonth() === now.getMonth();
     });
     const overdueDate = new Date();
@@ -1186,7 +1168,7 @@ export function createDashboardModule(context) {
   
     renderDashboardList(
       dashboardStockAlerts,
-      lowStockProducts,
+      lowStockProducts.slice(0, 5),
       entry => `
         <div class="dashboard-list-item">
           <div class="dashboard-list-main">

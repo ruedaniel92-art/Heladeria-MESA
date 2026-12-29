@@ -229,8 +229,9 @@ export function syncDynamicTableExport(container, { title, fileBase, sheetName }
 
   const excelButton = document.createElement("button");
   excelButton.type = "button";
-  excelButton.className = "secondary-btn";
-  excelButton.textContent = "Exportar Excel";
+  excelButton.className = "secondary-btn icon-only-btn icon-export-excel";
+  excelButton.setAttribute("aria-label", "Exportar Excel");
+  excelButton.title = "Exportar Excel";
   excelButton.addEventListener("click", () => {
     const dateStamp = getExportDateStamp();
     exportRowsToExcel(exportData.rows, `${fileBase || "tabla"}-${dateStamp}.xlsx`, sheetName || title || "Tabla");
@@ -238,8 +239,9 @@ export function syncDynamicTableExport(container, { title, fileBase, sheetName }
 
   const pdfButton = document.createElement("button");
   pdfButton.type = "button";
-  pdfButton.className = "secondary-btn";
-  pdfButton.textContent = "Exportar PDF";
+  pdfButton.className = "secondary-btn icon-only-btn icon-export-pdf";
+  pdfButton.setAttribute("aria-label", "Exportar PDF");
+  pdfButton.title = "Exportar PDF";
   pdfButton.addEventListener("click", () => {
     const dateStamp = getExportDateStamp();
     exportRowsToPdf(title || "Tabla", exportData.headers, exportData.body, `${fileBase || "tabla"}-${dateStamp}.pdf`);

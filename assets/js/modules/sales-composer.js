@@ -1,3 +1,8 @@
+import {
+  calculateSaleAddonsTotal,
+  calculateSaleComponentsTotal,
+} from '../core/sales-calculations.js';
+
 export function createSalesComposerModule(context) {
   const {
     state,
@@ -62,9 +67,11 @@ export function createSalesComposerModule(context) {
   let saleLineSequence = 0;
   let listenersInstalled = false;
 
+  const cents = value => Math.round((Number(value) + Number.EPSILON) * 100);
+
   function parseAmount(value) {
     const normalized = Number(String(value ?? '').replace(',', '.'));
-    return Number.isNaN(normalized) ? 0 : normalized;
+    return Number.isFinite(normalized) ? cents(normalized) / 100 : 0;
   }
 
   function getSaleMixedSnapshot() {
@@ -104,11 +111,15 @@ export function createSalesComposerModule(context) {
   function resolveSaleCashPayload(totalAmount, { forSubmit = false } = {}) {
     const paymentMethod = String(saleCashMethodInput?.value || '').trim();
     const isMixed = paymentMethod === 'mixto';
+    const due = cents(totalAmount);
+    if (forSubmit && (!paymentMethod || !Number.isSafeInteger(due) || due < 0)) {
+      return { ok: false, error: 'Verifica el metodo de pago y el importe de la venta.' };
+    }
 
     if (!isMixed) {
       const received = parseAmount(saleCashReceivedInput?.value);
       const reference = String(saleCashReferenceInput?.value || '').trim();
-      if (forSubmit && (Number.isNaN(received) || received < totalAmount)) {
+      if (forSubmit && (!Number.isSafeInteger(cents(received)) || cents(received) < due)) {
         return { ok: false, error: 'En contado, el monto recibido debe cubrir el total de la factura.' };
       }
       if (forSubmit && requiresPaymentReference(paymentMethod) && !reference) {
@@ -117,19 +128,20 @@ export function createSalesComposerModule(context) {
       return {
         ok: true,
         cashReceived: received,
-        cashChange: Math.max(received - totalAmount, 0),
+        cashChange: Math.max(cents(received) - due, 0) / 100,
         paymentReference: reference || null,
         paymentBreakdown: null,
       };
     }
 
     const snapshot = getSaleMixedSnapshot();
-    const totalMixed = snapshot.cash + snapshot.transfer + snapshot.card;
+    const mixedCents = cents(snapshot.cash) + cents(snapshot.transfer) + cents(snapshot.card);
+    const totalMixed = mixedCents / 100;
 
     if (forSubmit && totalMixed <= 0) {
       return { ok: false, error: 'En método mixto debes indicar al menos un monto mayor a cero.' };
     }
-    if (forSubmit && totalMixed < totalAmount) {
+    if (forSubmit && (!Number.isSafeInteger(mixedCents) || mixedCents < due)) {
       return { ok: false, error: 'El total del detalle mixto debe cubrir el total de la factura.' };
     }
     if (forSubmit && snapshot.transfer > 0 && !snapshot.transferReference) {
@@ -142,7 +154,7 @@ export function createSalesComposerModule(context) {
     return {
       ok: true,
       cashReceived: totalMixed,
-      cashChange: Math.max(totalMixed - totalAmount, 0),
+      cashChange: Math.max(mixedCents - due, 0) / 100,
       paymentReference: buildSaleMixedReference(snapshot) || null,
       paymentBreakdown: {
         efectivo: snapshot.cash,
@@ -467,17 +479,13 @@ export function createSalesComposerModule(context) {
     return Array.from(selectedMap.values());
   }
 
-  function calculateSaleComponentsTotal(row) {
+  function calculateSaleRowComponentsTotal(row) {
     if (isSaleExtraLineRow(row)) {
       return 0;
     }
     const quantity = Number(row.querySelector('.sale-quantity')?.value);
     const lineQuantity = Number.isNaN(quantity) ? 0 : quantity;
-    return getSaleLineComponents(row).reduce((sum, component) => sum + Number(component.cantidad || 0) * Number(component.precio || 0) * lineQuantity, 0);
-  }
-
-  function calculateSaleAddonsTotal(addons) {
-    return (Array.isArray(addons) ? addons : []).reduce((sum, addon) => sum + Number(addon.cantidad || 0) * Number(addon.precio || 0), 0);
+    return calculateSaleComponentsTotal(getSaleLineComponents(row), lineQuantity);
   }
 
   function calculateSaleLineTotal(row) {
@@ -487,7 +495,7 @@ export function createSalesComposerModule(context) {
       return Number.isNaN(quantity) || Number.isNaN(price) ? 0 : quantity * price;
     }
     const addonsTotal = calculateSaleAddonsTotal(getSaleLineAddons(row));
-    const componentsTotal = calculateSaleComponentsTotal(row);
+    const componentsTotal = calculateSaleRowComponentsTotal(row);
     const baseTotal = Number.isNaN(quantity) || Number.isNaN(price) ? 0 : quantity * price;
     return baseTotal + addonsTotal + componentsTotal;
   }
@@ -564,7 +572,7 @@ export function createSalesComposerModule(context) {
     const assignedScoops = getSaleLineSelectedFlavors(row).reduce((sum, flavor) => sum + Number(flavor.porciones || 0), 0);
     const addonsTotal = calculateSaleAddonsTotal(getSaleLineAddons(row));
     const components = getSaleLineComponents(row);
-    const componentsTotal = calculateSaleComponentsTotal(row);
+    const componentsTotal = calculateSaleRowComponentsTotal(row);
 
     if (flavorSummary) {
       flavorSummary.innerHTML = buildSaleFlavorSummaryMarkup(row);
@@ -578,7 +586,9 @@ export function createSalesComposerModule(context) {
         : addonsTotal
           ? formatCurrency(addonsTotal)
           : 'sin cambios';
-      flavorToggleButton.textContent = isOpen ? '×' : '⚙';
+      flavorToggleButton.innerHTML = isOpen
+        ? '<span class="action-glyph action-glyph-delete" aria-hidden="true"></span>'
+        : '<span class="action-glyph action-glyph-settings" aria-hidden="true"></span>';
       flavorToggleButton.title = isOpen ? 'Cerrar personalización' : `Abrir personalización${detail ? `: ${detail}` : ''}`;
       flavorToggleButton.setAttribute('aria-label', isOpen ? 'Cerrar personalización' : 'Abrir personalización');
       flavorToggleButton.classList.toggle('is-active', isOpen);
@@ -624,7 +634,7 @@ export function createSalesComposerModule(context) {
         ${buildSaleFlavorSelectOptions(selectedFlavorId)}
       </select>
       <input type="number" class="sale-flavor-amount" min="0" step="1" placeholder="Porciones" value="${porciones}" />
-      <button type="button" class="secondary-btn remove-sale-flavor-row">Quitar</button>
+      <button type="button" class="secondary-btn action-icon-btn remove-sale-flavor-row" title="Quitar sabor" aria-label="Quitar sabor"><span class="action-glyph action-glyph-delete" aria-hidden="true"></span></button>
     `;
 
     rowsContainer.appendChild(flavorRow);
@@ -667,7 +677,7 @@ export function createSalesComposerModule(context) {
       </select>
       <input type="number" class="sale-component-amount" min="0.01" step="0.01" placeholder="Cant. por unidad" value="${component.cantidad !== undefined ? escapeHtml(component.cantidad) : ''}" />
       <input type="hidden" class="sale-component-price" value="0" />
-      <button type="button" class="secondary-btn remove-sale-component-row">Quitar</button>
+      <button type="button" class="secondary-btn action-icon-btn remove-sale-component-row" title="Quitar componente" aria-label="Quitar componente"><span class="action-glyph action-glyph-delete" aria-hidden="true"></span></button>
     `;
     rowsContainer.appendChild(componentRow);
     bindSaleComponentRowEvents(row, componentRow);
@@ -714,7 +724,7 @@ export function createSalesComposerModule(context) {
       </select>
       <input type="number" class="sale-addon-quantity" min="1" step="1" placeholder="Cant." value="${addon.cantidad !== undefined ? escapeHtml(addon.cantidad) : ''}" />
       <input type="number" class="sale-addon-price field-hidden" min="0" step="0.01" placeholder="Incluido" value="0" />
-      <button type="button" class="secondary-btn remove-sale-addon-row">Quitar</button>
+      <button type="button" class="secondary-btn action-icon-btn remove-sale-addon-row" title="Quitar extra" aria-label="Quitar extra"><span class="action-glyph action-glyph-delete" aria-hidden="true"></span></button>
     `;
     rowsContainer.appendChild(addonRow);
     bindSaleAddonRowEvents(row, addonRow);
@@ -732,7 +742,7 @@ export function createSalesComposerModule(context) {
       </select>
       <input type="number" class="sale-addon-quantity" min="1" step="1" placeholder="Cant." value="${addon.cantidad !== undefined ? escapeHtml(addon.cantidad) : ''}" />
       <input type="number" class="sale-addon-price field-hidden" min="0" step="0.01" placeholder="Incluido" value="0" />
-      <button type="button" class="secondary-btn remove-sale-addon-row">Quitar</button>
+      <button type="button" class="secondary-btn action-icon-btn remove-sale-addon-row" title="Quitar salsa" aria-label="Quitar salsa"><span class="action-glyph action-glyph-delete" aria-hidden="true"></span></button>
     `;
     rowsContainer.appendChild(addonRow);
     bindSaleAddonRowEvents(row, addonRow);
@@ -900,7 +910,9 @@ export function createSalesComposerModule(context) {
       row.querySelector('.sale-quantity').disabled = false;
       row.querySelector('.sale-price').disabled = false;
       const toggleButton = row.querySelector('.toggle-sale-line');
-      toggleButton.textContent = isEditing ? '✓' : '✎';
+      toggleButton.innerHTML = isEditing
+        ? '<span class="action-glyph action-glyph-save" aria-hidden="true"></span>'
+        : '<span class="action-glyph action-glyph-edit" aria-hidden="true"></span>';
       toggleButton.title = isEditing ? 'Guardar extra' : 'Editar extra';
       toggleButton.setAttribute('aria-label', isEditing ? 'Guardar extra' : 'Editar extra');
       syncSearchablePickerTrigger(row.querySelector('.sale-extra-source'));
@@ -913,7 +925,9 @@ export function createSalesComposerModule(context) {
     row.querySelector('.sale-price').disabled = !isEditing;
     row.dataset.flavorEditorOpen = isEditing ? (row.dataset.flavorEditorOpen || 'false') : 'false';
     const toggleButton = row.querySelector('.toggle-sale-line');
-    toggleButton.textContent = isEditing ? '✓' : '✎';
+    toggleButton.innerHTML = isEditing
+      ? '<span class="action-glyph action-glyph-save" aria-hidden="true"></span>'
+      : '<span class="action-glyph action-glyph-edit" aria-hidden="true"></span>';
     toggleButton.title = isEditing ? 'Guardar fila' : 'Editar fila';
     toggleButton.setAttribute('aria-label', isEditing ? 'Guardar fila' : 'Editar fila');
     syncSearchablePickerTrigger(row.querySelector('.sale-product-source'));
@@ -951,8 +965,8 @@ export function createSalesComposerModule(context) {
       </div>
       <div class="field">
         <div class="purchase-row-actions">
-          <button type="button" class="secondary-btn action-icon-btn toggle-sale-line" title="Guardar extra" aria-label="Guardar extra">✓</button>
-          <button type="button" class="delete-product action-icon-btn remove-sale-line" title="Eliminar extra" aria-label="Eliminar extra">🗑</button>
+          <button type="button" class="secondary-btn action-icon-btn toggle-sale-line" title="Guardar extra" aria-label="Guardar extra"><span class="action-glyph action-glyph-save" aria-hidden="true"></span></button>
+          <button type="button" class="delete-product action-icon-btn remove-sale-line" title="Eliminar extra" aria-label="Eliminar extra"><span class="action-glyph action-glyph-delete" aria-hidden="true"></span></button>
         </div>
       </div>
     `;
@@ -1072,9 +1086,9 @@ export function createSalesComposerModule(context) {
       </div>
       <div class="field">
         <div class="purchase-row-actions">
-          <button type="button" class="secondary-btn action-icon-btn toggle-sale-line" title="Guardar fila" aria-label="Guardar fila">✓</button>
-          <button type="button" class="secondary-btn action-icon-btn toggle-sale-flavor-editor" title="Abrir personalizacion" aria-label="Abrir personalizacion">⚙</button>
-          <button type="button" class="delete-product action-icon-btn remove-sale-line" title="Eliminar fila" aria-label="Eliminar fila">🗑</button>
+          <button type="button" class="secondary-btn action-icon-btn toggle-sale-line" title="Guardar fila" aria-label="Guardar fila"><span class="action-glyph action-glyph-save" aria-hidden="true"></span></button>
+          <button type="button" class="secondary-btn action-icon-btn toggle-sale-flavor-editor" title="Abrir personalizacion" aria-label="Abrir personalizacion"><span class="action-glyph action-glyph-settings" aria-hidden="true"></span></button>
+          <button type="button" class="delete-product action-icon-btn remove-sale-line" title="Eliminar fila" aria-label="Eliminar fila"><span class="action-glyph action-glyph-delete" aria-hidden="true"></span></button>
         </div>
       </div>
       <div class="field sale-flavor-field field-hidden">
@@ -1084,7 +1098,7 @@ export function createSalesComposerModule(context) {
               <strong>Personalizacion del producto</strong>
               <span>Administra sabores, toppings incluidos y salsas o aderezos desde este cuadro.</span>
             </div>
-            <button type="button" class="secondary-btn close-sale-flavor-editor">Cerrar</button>
+            <button type="button" class="secondary-btn icon-only-btn icon-close close-sale-flavor-editor" aria-label="Cerrar personalizacion" title="Cerrar personalizacion"></button>
           </div>
           <div class="sale-flavor-summary sale-flavor-modal-summary"></div>
           <div class="sale-customization-section sale-component-section field-hidden">
@@ -1094,7 +1108,7 @@ export function createSalesComposerModule(context) {
             </div>
             <div class="sale-component-rows"></div>
             <div class="sale-flavor-editor-actions">
-              <button type="button" class="secondary-btn add-sale-component-row">Agregar componente</button>
+              <button type="button" class="secondary-btn icon-leading-btn icon-add add-sale-component-row">Componente</button>
             </div>
           </div>
           <div class="sale-customization-section sale-flavor-section field-hidden">
@@ -1104,7 +1118,7 @@ export function createSalesComposerModule(context) {
             </div>
             <div class="sale-flavor-rows"></div>
             <div class="sale-flavor-editor-actions">
-              <button type="button" class="secondary-btn add-sale-flavor-row">Agregar sabor</button>
+              <button type="button" class="secondary-btn icon-leading-btn icon-add add-sale-flavor-row">Sabor</button>
             </div>
           </div>
           <div class="sale-customization-section">
@@ -1114,7 +1128,7 @@ export function createSalesComposerModule(context) {
             </div>
             <div class="sale-addon-rows sale-topping-addon-rows"></div>
             <div class="sale-flavor-editor-actions">
-              <button type="button" class="secondary-btn add-sale-addon-row">Agregar topping</button>
+              <button type="button" class="secondary-btn icon-leading-btn icon-add add-sale-addon-row">Topping</button>
             </div>
           </div>
           <div class="sale-customization-section">
@@ -1124,7 +1138,7 @@ export function createSalesComposerModule(context) {
             </div>
             <div class="sale-sauce-addon-rows sale-addon-rows"></div>
             <div class="sale-flavor-editor-actions">
-              <button type="button" class="secondary-btn add-sale-sauce-addon-row">Agregar salsa</button>
+              <button type="button" class="secondary-btn icon-leading-btn icon-add add-sale-sauce-addon-row">Salsa</button>
             </div>
           </div>
         </div>
@@ -1257,7 +1271,8 @@ export function createSalesComposerModule(context) {
           }
           return;
         }
-        renderSaleStatus('Producto listo en la tabla de venta.');
+        saleStatus.className = 'status';
+        saleStatus.textContent = 'Producto listo en la tabla de venta.';
       }
       setSaleRowEditing(row, !isEditing);
     });
@@ -1316,7 +1331,7 @@ export function createSalesComposerModule(context) {
     if (saleCashMethodInput?.value === 'mixto' && saleCashReceivedInput) {
       saleCashReceivedInput.value = safeReceived > 0 ? safeReceived.toFixed(2) : '';
     }
-    const change = Math.max(safeReceived - totalAmount, 0);
+    const change = Math.max(cents(safeReceived) - cents(totalAmount), 0) / 100;
     saleCashTotalText.textContent = formatCurrency(totalAmount);
     saleCashChangeText.textContent = formatCurrency(change);
   }
@@ -1354,10 +1369,9 @@ export function createSalesComposerModule(context) {
     const expectedScoops = productRows.reduce((sum, row) => sum + getExpectedScoopsForLine(row), 0);
     const assignedScoops = productRows.reduce((sum, row) => sum + getSaleLineSelectedFlavors(row).reduce((rowSum, flavor) => rowSum + Number(flavor.porciones || 0), 0), 0);
     const modalAddonsTotal = productRows.reduce((sum, row) => sum + calculateSaleAddonsTotal(getSaleLineAddons(row)), 0);
-    const modalComponentsTotal = productRows.reduce((sum, row) => sum + calculateSaleComponentsTotal(row), 0);
+    const modalComponentsTotal = productRows.reduce((sum, row) => sum + calculateSaleRowComponentsTotal(row), 0);
     const extraLinesTotal = extraRows.reduce((sum, row) => sum + calculateSaleLineTotal(row), 0);
-    saleInfo.innerHTML = `<strong>${rows.length} líneas</strong> · Productos: ${productRows.length}${extraRows.length ? ` · Extras: ${extraRows.length}` : ''} · Total estimado: ${formattedTotal}${modalAddonsTotal || extraLinesTotal ? ` · Adicionales: ${formatCurrency(modalAddonsTotal + extraLinesTotal)}` : ''}${expectedScoops ? ` · Pelotas asignadas: ${assignedScoops}/${expectedScoops}` : ''}`;
-    saleInfo.innerHTML = `<strong>${rows.length} lineas</strong> - Productos: ${productRows.length}${extraRows.length ? ` - Extras: ${extraRows.length}` : ''} - Total estimado: ${formattedTotal}${modalAddonsTotal || modalComponentsTotal || extraLinesTotal ? ` - Personalizacion: ${formatCurrency(modalAddonsTotal + modalComponentsTotal + extraLinesTotal)}` : ''}${expectedScoops ? ` - Pelotas asignadas: ${assignedScoops}/${expectedScoops}` : ''}`;
+    saleInfo.innerHTML = `<strong>${rows.length} lineas</strong> - Productos: ${productRows.length}${extraRows.length ? ` - Extras: ${extraRows.length}` : ''} - Total estimado: ${formattedTotal}${modalAddonsTotal || modalComponentsTotal || extraLinesTotal ? ` - Personalizaci\u00f3n: ${formatCurrency(modalAddonsTotal + modalComponentsTotal + extraLinesTotal)}` : ''}${expectedScoops ? ` - Pelotas asignadas: ${assignedScoops}/${expectedScoops}` : ''}`;
     saleTotal.textContent = formattedTotal;
     updateSaleCashReconciliation();
   }

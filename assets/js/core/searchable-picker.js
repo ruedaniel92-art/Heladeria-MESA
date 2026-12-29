@@ -45,6 +45,20 @@ export function createSearchablePicker({
         emptyText: 'No hay productos disponibles para inventario.'
       };
     }
+    if (select.classList.contains('production-target-product-source')) {
+      return {
+        title: 'Seleccionar producto final',
+        placeholder: 'Elegir producto producido',
+        emptyText: 'No hay productos disponibles para produccion.'
+      };
+    }
+    if (select.classList.contains('production-ingredient-picker-source') || select.classList.contains('production-ingredient-product')) {
+      return {
+        title: 'Seleccionar ingrediente',
+        placeholder: 'Elegir ingrediente',
+        emptyText: 'No hay ingredientes disponibles para produccion.'
+      };
+    }
     return {
       title: 'Seleccionar producto',
       placeholder: 'Seleccionar',
@@ -58,6 +72,7 @@ export function createSearchablePicker({
       return { title: '', subtitle: '' };
     }
     const separators = [' — ', ' · ', ' â€” ', ' Â· '];
+    separators.splice(2, 0, ' - ');
     for (const separator of separators) {
       const index = text.indexOf(separator);
       if (index > -1) {
@@ -129,6 +144,10 @@ export function createSearchablePicker({
     document.body.classList.remove('product-picker-open');
   }
 
+  function shouldKeepPickerOpenAfterSelect(select) {
+    return select?.classList?.contains('production-ingredient-picker-source');
+  }
+
   function enhanceSearchablePickerSelect(select) {
     if (!select || select.dataset.searchablePickerBound === 'true') {
       syncSearchablePickerTrigger(select);
@@ -151,7 +170,7 @@ export function createSearchablePicker({
   }
 
   function initializeSearchableProductPickers(scope = document) {
-    scope.querySelectorAll('select.purchase-product-source, select.sale-product-source, select.sale-extra-source, select.inventory-kardex-product, select.inventory-movement-product-source').forEach(enhanceSearchablePickerSelect);
+    scope.querySelectorAll('select.purchase-product-source, select.sale-product-source, select.sale-extra-source, select.inventory-kardex-product, select.inventory-movement-product-source, select.production-target-product-source, select.production-ingredient-picker-source, select.production-ingredient-product').forEach(enhanceSearchablePickerSelect);
   }
 
   function bindSearchableProductPickerEvents() {
@@ -168,9 +187,16 @@ export function createSearchablePicker({
         return;
       }
       const nextValue = button.getAttribute('data-picker-value') || '';
+      const keepOpen = shouldKeepPickerOpenAfterSelect(activeProductPickerSelect);
       activeProductPickerSelect.value = nextValue;
       activeProductPickerSelect.dispatchEvent(new Event('change', { bubbles: true }));
       syncSearchablePickerTrigger(activeProductPickerSelect);
+      if (keepOpen) {
+        productPickerSearchInput.value = '';
+        renderSearchableProductPickerOptions();
+        queueMicrotask(() => productPickerSearchInput.focus());
+        return;
+      }
       closeSearchableProductPicker();
     });
   }

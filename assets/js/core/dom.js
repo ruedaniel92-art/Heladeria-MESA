@@ -5,6 +5,11 @@ export function getDomRefs() {
   loadingText.textContent = 'Cargando productos...';
 
   const tabs = document.querySelectorAll('.module-tab');
+  const sectionNav = document.getElementById('section-nav');
+  const sectionContext = document.getElementById('section-context');
+  const sectionKicker = document.getElementById('section-kicker');
+  const sectionTitle = document.getElementById('section-title');
+  const sectionSubnav = document.getElementById('section-subnav');
   const modulePanels = document.querySelectorAll('.module-panel');
   const productForm = document.getElementById('product-form');
   const purchaseForm = document.getElementById('purchase-form');
@@ -463,14 +468,25 @@ export function getDomRefs() {
   const mobileNavToggleButton = document.getElementById('mobile-nav-toggle');
   const mobileNavCloseButton = document.getElementById('mobile-nav-close');
   const mobileNavCurrentModule = document.getElementById('mobile-nav-current-module');
+  const userMenu = document.getElementById('user-menu');
+  const userMenuToggle = document.getElementById('user-menu-toggle');
+  const userMenuPanel = document.getElementById('user-menu-panel');
   const logoutButton = document.getElementById('logout-button');
   const themeToggleButton = document.getElementById('theme-toggle');
   const environmentIndicator = document.getElementById('environment-indicator');
+  const securityUserModal = document.getElementById('security-user-modal');
+  const openSecurityUserModalButton = document.getElementById('open-security-user-modal');
+  const closeSecurityUserModalButton = document.getElementById('close-security-user-modal');
+  const cancelSecurityUserEditButton = document.getElementById('cancel-security-user-edit');
+  const securityUserModalTitle = document.getElementById('security-user-modal-title');
+  const securityUserSubmitButton = document.getElementById('security-user-submit');
   const securityUserForm = document.getElementById('security-user-form');
   const securityUserNameInput = document.getElementById('security-user-name');
   const securityUserUsernameInput = document.getElementById('security-user-username');
   const securityUserPasswordInput = document.getElementById('security-user-password');
   const securityUserRoleInput = document.getElementById('security-user-role');
+  const securityUserActiveField = document.getElementById('security-user-active-field');
+  const securityUserActiveInput = document.getElementById('security-user-active');
   const securityCreatePermissions = document.getElementById('security-create-permissions');
   const securityUserStatus = document.getElementById('security-user-status');
   const securityUsersList = document.getElementById('security-users-list');
@@ -480,6 +496,11 @@ export function getDomRefs() {
     statusText,
     loadingText,
     tabs,
+    sectionNav,
+    sectionContext,
+    sectionKicker,
+    sectionTitle,
+    sectionSubnav,
     modulePanels,
     productForm,
     purchaseForm,
@@ -938,14 +959,25 @@ export function getDomRefs() {
     mobileNavToggleButton,
     mobileNavCloseButton,
     mobileNavCurrentModule,
+    userMenu,
+    userMenuToggle,
+    userMenuPanel,
     logoutButton,
     themeToggleButton,
     environmentIndicator,
+    securityUserModal,
+    openSecurityUserModalButton,
+    closeSecurityUserModalButton,
+    cancelSecurityUserEditButton,
+    securityUserModalTitle,
+    securityUserSubmitButton,
     securityUserForm,
     securityUserNameInput,
     securityUserUsernameInput,
     securityUserPasswordInput,
     securityUserRoleInput,
+    securityUserActiveField,
+    securityUserActiveInput,
     securityCreatePermissions,
     securityUserStatus,
     securityUsersList,

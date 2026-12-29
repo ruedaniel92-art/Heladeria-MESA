@@ -82,7 +82,8 @@ export function createFlavorsModule(context) {
     button.type = 'button';
     button.className = className;
     button.title = title;
-    button.textContent = label;
+    button.setAttribute('aria-label', title);
+    button.innerHTML = label;
     button.disabled = disabled;
     button.addEventListener('click', onClick);
     return button;
@@ -261,13 +262,13 @@ export function createFlavorsModule(context) {
         createActionButton({
           className: 'secondary-btn action-icon-btn edit-flavor',
           title: 'Editar sabor',
-          label: '✎',
+          label: '<span class="action-glyph action-glyph-edit" aria-hidden="true"></span>',
           onClick: () => startEditFlavor(flavor.id)
         }),
         createActionButton({
           className: 'delete-product action-icon-btn delete-flavor',
           title: 'Eliminar sabor',
-          label: '🗑',
+          label: '<span class="action-glyph action-glyph-delete" aria-hidden="true"></span>',
           disabled: usageCount > 0,
           onClick: () => deleteFlavor(flavor.id)
         })
@@ -313,13 +314,13 @@ export function createFlavorsModule(context) {
         createActionButton({
           className: 'secondary-btn action-icon-btn edit-topping',
           title: 'Editar topping',
-          label: '✎',
+          label: '<span class="action-glyph action-glyph-edit" aria-hidden="true"></span>',
           onClick: () => startEditTopping(topping.id)
         }),
         createActionButton({
           className: 'delete-product action-icon-btn delete-topping',
           title: 'Eliminar topping',
-          label: '🗑',
+          label: '<span class="action-glyph action-glyph-delete" aria-hidden="true"></span>',
           disabled: usageCount > 0,
           onClick: () => deleteTopping(topping.id)
         })
@@ -365,13 +366,13 @@ export function createFlavorsModule(context) {
         createActionButton({
           className: 'secondary-btn action-icon-btn edit-sauce',
           title: 'Editar salsa',
-          label: '✎',
+          label: '<span class="action-glyph action-glyph-edit" aria-hidden="true"></span>',
           onClick: () => startEditSauce(sauce.id)
         }),
         createActionButton({
           className: 'delete-product action-icon-btn delete-sauce',
           title: 'Eliminar salsa',
-          label: '🗑',
+          label: '<span class="action-glyph action-glyph-delete" aria-hidden="true"></span>',
           disabled: usageCount > 0,
           onClick: () => deleteSauce(sauce.id)
         })
