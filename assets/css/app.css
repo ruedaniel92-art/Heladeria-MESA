@@ -5200,3 +5200,86 @@
         font-size: 0.92rem;
       }
     }
+
+    .daily-toolbar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+    .daily-toolbar h3 { margin: 0; }
+    #daily-open[hidden], #daily-dialog [hidden], #opening-review[hidden], #inventory-initial-pack-mode[hidden] { display: none; }
+    #daily-open { box-shadow: none; min-height: 36px; margin-bottom: 8px; }
+    #daily-dialog {
+      background: var(--surface-strong);
+      border: 1px solid var(--border);
+      color: var(--text);
+      border-radius: 18px;
+      width: min(620px, 96vw);
+      max-width: 96vw;
+      max-height: 94dvh;
+      overflow: hidden;
+      margin: auto;
+      font-size: .9rem;
+      line-height: 1.45;
+      box-shadow: var(--shadow);
+    }
+    #daily-dialog::backdrop { background: rgba(8, 15, 28, .55); }
+    #daily-dialog[open], #daily-form {
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      gap: 0;
+    }
+    #daily-dialog > .daily-toolbar, #daily-form footer { padding: 10px 16px; border-bottom: 1px solid var(--border); }
+    #daily-form footer { border-top: 1px solid var(--border); border-bottom: 0; }
+    #daily-scroll { min-height: 0; overflow-y: auto; padding: 12px 16px; overscroll-behavior: contain; }
+    #daily-dialog input {
+      padding: 8px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      color: var(--text);
+      background: var(--surface-strong);
+      font-size: 16px;
+      width: 100%;
+      min-width: 0;
+    }
+    #daily-dialog button { min-height: 38px; width: auto; box-shadow: none; }
+    #daily-dialog button:disabled { opacity: .5; cursor: default; }
+    #daily-dialog #daily-date { width: 148px; }
+    #daily-report, #daily-review, #daily-payment {
+      white-space: pre-line;
+      overflow-wrap: anywhere;
+      padding: 10px;
+      border-radius: 10px;
+      background: rgba(91,108,255,.07);
+      margin: 10px 0;
+    }
+    #daily-dialog p, #daily-dialog h4 { margin: 10px 0; }
+    #daily-dialog small, #daily-status, #inventory-initial-conversion { color: var(--muted); font-size: .8rem; display: block; }
+    #daily-dialog .daily-invalid { color: var(--danger); }
+    #daily-dialog label { display: block; flex: 1 1 120px; font-size: .8rem; }
+    #daily-dialog summary, #opening-review summary { cursor: pointer; font-weight: 600; padding: 10px 0; }
+    #daily-dialog details, #opening-review { border-bottom: 1px solid var(--border); }
+    #opening-review { margin-bottom: 12px; line-height: 1.5; font-size: .88rem; }
+    #opening-review ul { margin: 6px 0 12px 20px; }
+    #inventory-initial-packs { width: auto; min-height: 0; }
+    .daily-row {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) 67px 42px 46px;
+      align-items: center;
+      text-align: center;
+      gap: 6px;
+      padding: 6px 0;
+      border-bottom: 1px solid var(--border);
+    }
+    .daily-row > :first-child { text-align: left; overflow-wrap: anywhere; }
+    .daily-row label { grid-column: 1 / -1; text-align: right; }
+    #daily-dialog .daily-row label input { width: 90px; margin-left: 10px; }
+    @media (max-width: 430px) {
+      #daily-scroll { padding: 8px 10px; }
+      #daily-dialog button { padding: 7px; font-size: .82rem; }
+      #daily-dialog .daily-toolbar { gap: 4px; }
+      #daily-dialog #daily-date { width: 135px; }
+    }

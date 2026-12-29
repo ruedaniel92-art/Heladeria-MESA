@@ -722,7 +722,10 @@
               </div>
 
               <div id="sale-new" class="purchase-subpanel active">
-                <h3>Ventas</h3>
+                <div class="daily-toolbar">
+                  <h3>Ventas</h3>
+                  <button type="button" id="daily-open" class="secondary-btn" hidden>Consolidar día</button>
+                </div>
                 <form id="sale-form" autocomplete="off">
                   <div class="form-grid sale-form-grid">
                     <div class="field sale-field-document">
@@ -1318,6 +1321,10 @@
                       <input type="number" id="fund-opening-bank" min="0" step="0.01" placeholder="Ej. 15000" required />
                     </div>
                     <div class="field">
+                      <label for="fund-card-rate">Comisión del POS (%)</label>
+                      <input id="fund-card-rate" type="number" min="0" max="100" step="0.01" placeholder="0" />
+                    </div>
+                    <div class="field">
                       <label for="fund-minimum-cash">Fondo mínimo de caja</label>
                       <input type="number" id="fund-minimum-cash" min="0" step="0.01" placeholder="Ej. 2000" required />
                     </div>
@@ -1688,6 +1695,7 @@
 
               <div id="inventory-summary-panel" class="purchase-subpanel active">
                 <h3>Resumen de saldos</h3>
+                <details id="opening-review" hidden></details>
                 <div class="form-grid inventory-toolbar">
                   <div class="field">
                     <label for="inventory-summary-search">Buscar producto</label>
@@ -1777,12 +1785,16 @@
                       <input type="date" id="inventory-initial-date" required />
                     </div>
                     <div class="field">
+                      <div id="inventory-initial-pack-mode" hidden>
+                        <label><input type="checkbox" id="inventory-initial-packs" /> Ingresar por envases</label>
+                        <small id="inventory-initial-conversion"></small>
+                      </div>
                       <label for="inventory-initial-quantity">Cantidad</label>
                       <input type="number" id="inventory-initial-quantity" min="0.01" step="0.01" placeholder="0" required />
                     </div>
                     <div class="field">
                       <label for="inventory-initial-unit-cost">Costo unitario</label>
-                      <input type="number" id="inventory-initial-unit-cost" min="0" step="0.01" placeholder="0.00" required />
+                      <input type="number" id="inventory-initial-unit-cost" min="0" step="any" placeholder="0.00" required />
                     </div>
                     <div class="field product-field-span-2">
                       <label for="inventory-initial-note">Observación</label>
@@ -2036,6 +2048,48 @@
   <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
   <script src="https://cdn.jsdelivr.net/npm/jspdf-autotable@3.8.2/dist/jspdf.plugin.autotable.min.js"></script>
+  <dialog id="daily-dialog" aria-labelledby="daily-title">
+    <div class="daily-toolbar">
+      <h3 id="daily-title">Venta consolidada diaria</h3>
+      <button type="button" class="secondary-btn" id="daily-close">Cerrar</button>
+    </div>
+    <form id="daily-form">
+      <div id="daily-scroll">
+        <div class="daily-toolbar">
+          <input type="date" aria-label="Día de venta" id="daily-date" required />
+          <button class="secondary-btn" type="button" id="daily-yesterday">Ayer</button>
+          <button class="secondary-btn" type="button" id="daily-reload">Actualizar</button>
+        </div>
+        <div id="daily-report"></div>
+        <div id="daily-body" hidden>
+          <p>Copiá los totales de tu hoja, incluidas las ventas individuales. Se registrará solo la diferencia.</p>
+          <input id="daily-search" type="search" aria-label="Buscar producto" placeholder="Buscar producto" />
+          <div id="daily-products"></div>
+          <details id="daily-flavors"><summary>Sabores <span id="daily-count"></span></summary><div id="daily-flavor-list"></div></details>
+          <details id="daily-extras"><summary>Toppings, salsas y aderezos</summary>
+            <p>Totales de la hoja. Dejá el precio en cero para los incluidos. El precio se aplica solo a las unidades pendientes.</p>
+            <div id="daily-extra-list"></div>
+          </details>
+          <h4>Cobros del día completo</h4>
+          <div class="daily-toolbar">
+            <label>Tarjeta bruta (C$)<input type="number" inputmode="decimal" id="daily-card" min="0" step="0.01" required /></label>
+            <label>Transferencia (C$)<input type="number" inputmode="decimal" id="daily-transfer" min="0" step="0.01" required /></label>
+          </div>
+          <label id="daily-reference-field" hidden>Referencia o lote del día<input id="daily-reference" maxlength="120" /></label>
+          <p id="daily-payment"></p>
+        </div>
+        <div id="daily-review" hidden></div>
+      </div>
+      <footer>
+        <div role="status" id="daily-status"></div>
+        <div class="daily-toolbar">
+          <strong id="daily-total"></strong>
+          <button type="button" class="secondary-btn" id="daily-back" hidden>Volver</button>
+          <button type="submit" id="daily-submit" disabled>Revisar</button>
+        </div>
+      </footer>
+    </form>
+  </dialog>
   <script type="module" src="/assets/js/main.js"></script>
 </body>
 </html>
